@@ -33,8 +33,9 @@ S1_TargetBam
      |                      |                      |
      v                      v                      v
 S2_Depth              S3_SplitReads         S4_DiscordantReads
-Depth and CUSUM       Extract and annotate   Extract and cluster
-evidence              split-read evidence    discordant pairs
+Depth and CUSUM       Extract, annotate     Extract and cluster
+evidence              and cluster split     discordant pairs
+                      reads
                              |                      |
                              +----------+-----------+
                                         |
