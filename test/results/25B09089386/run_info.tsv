@@ -1,15 +1,18 @@
 Key	Value
 SampleID	25B09089386
+MeanDepth	55
 OriginalBAM	/ehpcdata/fulongfei/project/XJ_HCM_WGS_FHOD3/JX_2/25B09089386.final.merge.bam
 ConfigFile	/ehpcdata/fulongfei/git_repo/WGSExonDel/test/exondel.example.conf
 GenomeBuild	hg19
 GeneAnnotation	/ehpcdata/fulongfei/git_repo/WGSExonDel/db/Annotation/hg19/MANERefSeqGenes.tsv
 ExonAnnotation	/ehpcdata/fulongfei/git_repo/WGSExonDel/db/Annotation/hg19/MANERefSeqExons.tsv
 HCMCoreGeneList	/ehpcdata/fulongfei/git_repo/WGSExonDel/db/Genes/HCMClassic8Genes.tsv
+ReferenceFasta	/ehpcdata/fulongfei/database/ref/hg19/hg19.fa
 PerlPath	/home/fulongfei/miniconda3/bin/perl
 PythonPath	/home/fulongfei/miniconda3/bin/python
 SamtoolsPath	/opt/PUB/software/Bin/samtools-1.16.1/bin/samtools
-Config_CUSUM_BASELINE	auto
+Config_ALLOW_SOFTCLIP_DELETION	0
+Config_ALLOW_SOFTCLIP_INSERTION	0
 Config_CUSUM_BIN_SIZE	1
 Config_CUSUM_DEL_RATIO	0.65
 Config_CUSUM_EDGE_RATIO	0.80
@@ -22,22 +25,28 @@ Config_CUSUM_RECOVER_RATIO	0.80
 Config_DEL_DEPTH_RATIO_CUTOFF	0.65
 Config_DISCORDANT_CLUSTER_DISTANCE	500
 Config_DISCORDANT_READ_THREADS	4
-Config_EVIDENCE_OVERLAP_FRACTION	0.90
+Config_EVIDENCE_OVERLAP_FRACTION	0.70
 Config_EXCLUDE_DUPLICATES	1
 Config_FILTER_DELETION_ORIENTATION	1
 Config_HCM_CORE_GENE_LIST	/ehpcdata/fulongfei/git_repo/WGSExonDel/db/Genes/HCMClassic8Genes.tsv
+Config_MAX_SOFTCLIP_MISMATCHES	1
+Config_MEAN_DEPTH	55
 Config_MIN_CONSECUTIVE_DEL_WINDOWS	3
+Config_MIN_DEL_SIZE	1
 Config_MIN_DISCORDANT_INSERT_SIZE	500
 Config_MIN_DISCORDANT_PAIRS	3
 Config_MIN_EXON_OVERLAP_FRACTION	0.20
-Config_MIN_GENE_MEAN_DEPTH	20
 Config_MIN_MAPQ	20
+Config_MIN_PRIMARY_ALIGNMENT_LENGTH	20
+Config_MIN_SOFTCLIP_LENGTH	20
 Config_MIN_WINDOW_SIZE	200
 Config_PYTHON	/home/fulongfei/miniconda3/bin/python
+Config_REFERENCE_FASTA	/ehpcdata/fulongfei/database/ref/hg19/hg19.fa
 Config_RUN_TLEN_QC	1
 Config_SAMTOOLS	/opt/PUB/software/Bin/samtools-1.16.1/bin/samtools
 Config_SA_SPLIT_CLUSTER_WINDOW	20
-Config_SA_SPLIT_MIN_SUPPORT_READS	5
+Config_SA_SPLIT_MIN_SUPPORT_READS	3
+Config_SOFTCLIP_SEARCH_FLANK	10000
 Config_SPLIT_READ_THREADS	4
 Config_TARGET_BAM_THREADS	4
 Config_TARGET_REGION_FLANK	5000
@@ -49,4 +58,4 @@ Config_WINDOW_STEP	200
 PerlVersion	5.32.1
 PythonVersion	3.12.2
 SamtoolsVersion	samtools 1.16.1
-GeneratedAt	2026-11-27 16:27:29 +0800
+GeneratedAt	2026-12-02 17:06:05 +0800
