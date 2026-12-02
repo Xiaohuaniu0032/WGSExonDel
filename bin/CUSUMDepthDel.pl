@@ -21,8 +21,8 @@ Configure(qw(no_ignore_case no_auto_abbrev));
 #
 # Algorithm:
 # 1. Bin depth by --BinSize
-# 2. Estimate baseline depth
-# 3. Calculate depth ratio = depth / baseline
+# 2. Use the fixed MeanDepth baseline supplied by the workflow.
+# 3. Calculate depth ratio = (depth + pseudo) / (MeanDepth + pseudo)
 # 4. Apply one-sided CUSUM for downward shift:
 #    S_i = max(0, S_{i-1} + (1 - ratio_i - k))
 # 5. If S_i >= h, trigger candidate DEL
@@ -38,8 +38,8 @@ Configure(qw(no_ignore_case no_auto_abbrev));
 my $in;
 my $out;
 
-my $bin_size    = 1;
-my $baseline_arg = "auto";
+my $bin_size  = 1;
+my $mean_depth = 30;
 
 my $k = 0.10;              # allowed normal fluctuation
 my $h = 1.00;              # CUSUM alarm threshold
@@ -58,7 +58,7 @@ GetOptions(
     "In=s"            => \$in,
     "Out=s"           => \$out,
     "BinSize=i"       => \$bin_size,
-    "Baseline=s"      => \$baseline_arg,
+    "MeanDepth=f"     => \$mean_depth,
     "K=f"             => \$k,
     "H=f"             => \$h,
     "EdgeRatio=f"     => \$edge_ratio,
@@ -77,6 +77,11 @@ die usage()
 
 die "ERROR: --BinSize must be >= 1\n"
     unless $bin_size >= 1;
+
+die "ERROR: --MeanDepth must be a positive number\n"
+    unless defined $mean_depth
+    && $mean_depth =~ /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+    && $mean_depth > 0;
 
 die "ERROR: --RecoverBins must be >= 1\n"
     unless $recover_bins >= 1;
@@ -247,41 +252,12 @@ if (
 }
 
 # ------------------------------------------------------------
-# Step 2. Estimate baseline depth
+# Step 2. Assign the fixed MeanDepth baseline
 # ------------------------------------------------------------
 
-my %baseline;
-
-if ($baseline_arg eq "auto") {
-    for my $chr (@chr_order) {
-        my @depths = map {
-            $_->{depth}
-        }
-        grep {
-            $_->{depth} > 0
-        }
-        @{$data{$chr}};
-
-        die "ERROR: no valid depth for chromosome $chr\n"
-            unless @depths;
-
-        $baseline{$chr} = median(\@depths);
-    }
-}
-else {
-    die "ERROR: --Baseline should be auto or numeric value\n"
-        unless $baseline_arg =~ /^\d+(?:\.\d+)?$/;
-
-    for my $chr (@chr_order) {
-        $baseline{$chr} = $baseline_arg;
-    }
-}
-
-for my $chr (@chr_order) {
-    die "ERROR: baseline for $chr must be > 0\n"
-        unless defined $baseline{$chr}
-        && $baseline{$chr} > 0;
-}
+my %baseline = map {
+    $_ => $mean_depth
+} @chr_order;
 
 # ------------------------------------------------------------
 # Step 3. Calculate ratio
@@ -564,25 +540,6 @@ sub refine_start {
     return $from_i;
 }
 
-sub median {
-    my ($arr) = @_;
-
-    my @v = sort {
-        $a <=> $b
-    } @{$arr};
-
-    my $n = scalar @v;
-
-    return $v[int($n / 2)]
-        if $n % 2 == 1;
-
-    return (
-        $v[$n / 2 - 1]
-        +
-        $v[$n / 2]
-    ) / 2;
-}
-
 sub usage {
     return <<"USAGE";
 Usage:
@@ -593,61 +550,41 @@ Required:
   --Out             Output DEL result file
 
 Options:
-  --BinSize        Bin size in bp, default: 1
+  --BinSize         Bin size in bp, default: 1
                     1 means per-base depth.
 
-  --Baseline        auto or numeric value, default: auto
-                    auto means median depth per chromosome.
-                    For small local regions, numeric baseline
-                    is recommended.
+  --MeanDepth       Fixed baseline depth in X, default: 30.
+                    The same value should be used for window-level
+                    depth-ratio analysis and CUSUM analysis.
 
-  --K               CUSUM tolerance parameter, default: 0.10
-                    Larger k makes the algorithm more
-                    conservative.
+  --K                CUSUM tolerance parameter, default: 0.10
+                    Larger k makes the algorithm more conservative.
 
-  --H               CUSUM alarm threshold, default: 1.00
-                    Larger h requires stronger continuous
-                    depth decrease.
+  --H                CUSUM alarm threshold, default: 1.00
+                    Larger h requires stronger continuous depth decrease.
 
-  --EdgeRatio      Ratio used to refine DEL start,
-                    default: 0.80
+  --EdgeRatio       Ratio used to refine DEL start, default: 0.80.
 
-  --RecoverRatio   Ratio used to define recovery,
-                    default: 0.80
+  --RecoverRatio    Ratio used to define recovery, default: 0.80.
 
-  --RecoverBins    Consecutive recovered bins required to
-                    close DEL, default: 3
+  --RecoverBins     Consecutive recovered bins required to close DEL,
+                    default: 3.
 
-  --DelRatio       Final mean ratio threshold for DEL,
-                    default: 0.65
+  --DelRatio        Final mean ratio threshold for DEL, default: 0.65.
 
-  --MinBins        Minimum bins required for DEL,
-                    default: 3
+  --MinBins         Minimum bins required for DEL, default: 3.
 
-  --MinLen         Minimum DEL length in bp,
-                    default: 1
+  --MinLen          Minimum DEL length in bp, default: 1.
 
-Examples:
+Example:
   perl CUSUMDepthDel.pl \\
     --In depth.txt \\
     --Out del.cusum.tsv \\
-    --Baseline 50 \\
+    --MeanDepth 30 \\
     --BinSize 1 \\
     --K 0.10 \\
     --H 1.00 \\
     --DelRatio 0.65 \\
     --MinBins 3
-
-  perl CUSUMDepthDel.pl \\
-    --In depth.txt \\
-    --Out del.cusum.tsv \\
-    --Baseline auto \\
-    --BinSize 10 \\
-    --K 0.10 \\
-    --H 1.50 \\
-    --RecoverRatio 0.80 \\
-    --RecoverBins 2 \\
-    --MinLen 50
 USAGE
 }
-

@@ -17,11 +17,11 @@ STDERR->autoflush(1);
 #
 # Purpose:
 #   Window-based depth-ratio analysis for exon-level deletion
-#   detection in HCM core genes.
+#   detection in the configured target genes.
 #
 # Pipeline logic:
-#   1. HCMExonDel only analyzes HCM core genes.
-#   2. This script always reads HCM_CORE_GENE_LIST and filters
+#   1. The configured gene list defines the target genes to analyze.
+#   2. This script reads HCM_CORE_GENE_LIST and filters
 #      MANE gene annotation to those core genes.
 #   3. The input BAM is expected to be SAMPLE.target.bam generated
 #      by ExtractTargetBAM.pl.
@@ -29,17 +29,22 @@ STDERR->autoflush(1);
 #   5. Gene mean depth and window mean depth are calculated from
 #      per-gene base-level depth files.
 #   6. Window depth is calculated using prefix sums.
-#   7. A window is deletion-supporting when:
-#        Depth_Ratio <= DEL_DEPTH_RATIO_CUTOFF
-#   8. A depth candidate is reported when at least
+#   7. Window depth ratio is calculated against a fixed baseline:
+#        Depth_Ratio = Window_Mean_Depth / MeanDepth
+#   8. Gene_Mean_Depth is retained as descriptive information only.
+#   9. A depth candidate is reported when at least
 #        MIN_CONSECUTIVE_DEL_WINDOWS
 #      consecutive deletion-supporting windows are observed.
 #
 # Required command-line arguments:
 #   --Config
+#   --GeneAnnotation
 #   --Bam
 #   --Sample
 #   --Out
+#
+# Optional command-line argument:
+#   --MeanDepth
 #
 # Required config parameters:
 #   SAMTOOLS
@@ -48,11 +53,13 @@ STDERR->autoflush(1);
 #   WINDOW_SIZE
 #   WINDOW_STEP
 #   MIN_WINDOW_SIZE
-#   MIN_GENE_MEAN_DEPTH
 #   MIN_MAPQ
 #   EXCLUDE_DUPLICATES
 #   DEL_DEPTH_RATIO_CUTOFF
 #   MIN_CONSECUTIVE_DEL_WINDOWS
+#
+# Optional config parameter:
+#   MEAN_DEPTH (default 30; overridden by --MeanDepth)
 #
 # Outputs:
 #   1. gene_mean_depth.tsv
@@ -65,6 +72,7 @@ my $config;
 my $gene_txt;
 my $bam;
 my $sample;
+my $mean_depth;
 my $out;
 my $help = 0;
 
@@ -73,8 +81,9 @@ GetOptions(
     "GeneAnnotation=s" => \$gene_txt,
     "Bam=s"            => \$bam,
     "Sample=s"         => \$sample,
+    "MeanDepth=f"      => \$mean_depth,
     "Out=s"            => \$out,
-    "Help"             => \$help,
+    "Help|h"           => \$help,
 ) or die usage();
 
 if ($help) {
@@ -125,6 +134,17 @@ die "[ERROR] Cannot create output directory: $outdir\n"
 # ------------------------------------------------------------
 my %CONF = read_config($config);
 
+# MeanDepth precedence:
+#   1. Explicit --MeanDepth command-line value
+#   2. Optional MEAN_DEPTH config value
+#   3. Default 30
+$mean_depth = $CONF{MEAN_DEPTH}
+    if !defined $mean_depth && exists $CONF{MEAN_DEPTH};
+
+$mean_depth = 30 unless defined $mean_depth;
+
+validate_positive_number("MeanDepth", $mean_depth);
+
 $gene_txt = abs_path($gene_txt) if defined $gene_txt && -e $gene_txt;
 die "[ERROR] Gene annotation file not found: $gene_txt\n"
     unless defined $gene_txt && -s $gene_txt && $gene_txt =~ m{^/};
@@ -141,7 +161,6 @@ die "[ERROR] HCM_CORE_GENE_LIST file not found: $core_gene_list\n"
 my $window_size = get_conf_required(\%CONF, "WINDOW_SIZE");
 my $window_step = get_conf_required(\%CONF, "WINDOW_STEP");
 my $min_window_size = get_conf_required(\%CONF, "MIN_WINDOW_SIZE");
-my $min_gene_mean_depth = get_conf_required(\%CONF, "MIN_GENE_MEAN_DEPTH");
 my $min_mapq = get_conf_required(\%CONF, "MIN_MAPQ");
 my $exclude_dup = get_conf_required(\%CONF, "EXCLUDE_DUPLICATES");
 my $del_depth_ratio_cutoff = get_conf_required(\%CONF, "DEL_DEPTH_RATIO_CUTOFF");
@@ -150,7 +169,6 @@ my $min_consecutive_del_windows = get_conf_required(\%CONF, "MIN_CONSECUTIVE_DEL
 validate_positive_integer("WINDOW_SIZE", $window_size);
 validate_positive_integer("WINDOW_STEP", $window_step);
 validate_positive_integer("MIN_WINDOW_SIZE", $min_window_size);
-validate_nonnegative_number("MIN_GENE_MEAN_DEPTH", $min_gene_mean_depth);
 validate_nonnegative_integer("MIN_MAPQ", $min_mapq);
 validate_bool_01("EXCLUDE_DUPLICATES", $exclude_dup);
 validate_fraction_0_1("DEL_DEPTH_RATIO_CUTOFF", $del_depth_ratio_cutoff);
@@ -199,13 +217,13 @@ print "[INFO] Sample : $sample\n";
 print "[INFO] BAM : $bam\n";
 print "[INFO] Config : $config\n";
 print "[INFO] Gene coordinate file : $gene_txt\n";
-print "[INFO] HCM core gene list : $core_gene_list\n";
-print "[INFO] HCM core genes loaded : " . scalar(keys %{$core_gene_ref}) . "\n";
+print "[INFO] Target gene list : $core_gene_list\n";
+print "[INFO] Target genes loaded : " . scalar(keys %{$core_gene_ref}) . "\n";
 print "[INFO] Gene regions retained : " . scalar(@genes) . "\n";
 print "[INFO] WINDOW_SIZE : $window_size\n";
 print "[INFO] WINDOW_STEP : $window_step\n";
 print "[INFO] MIN_WINDOW_SIZE : $min_window_size\n";
-print "[INFO] MIN_GENE_MEAN_DEPTH : $min_gene_mean_depth\n";
+print "[INFO] MeanDepth (fixed baseline) : ${mean_depth}X\n";
 print "[INFO] MIN_MAPQ : $min_mapq\n";
 print "[INFO] EXCLUDE_DUPLICATES : $exclude_dup\n";
 print "[INFO] DEL_DEPTH_RATIO_CUTOFF : $del_depth_ratio_cutoff\n";
@@ -326,6 +344,7 @@ print $GD join("\t", qw(
     Exon_Count
     Gene_Length
     Gene_Mean_Depth
+    Baseline_Mean_Depth
     Window_Count
     Depth_File
 )), "\n";
@@ -346,6 +365,7 @@ for my $gene (@genes) {
         $gene->{exon_count},
         $gene_total_length{$gkey},
         sprintf("%.4f", $gene_mean_depth{$gkey}),
+        sprintf("%.4f", $mean_depth),
         $window_count,
         $gene_depth_file{$gkey},
     ), "\n";
@@ -372,6 +392,7 @@ my @ratio_header = qw(
     Start
     End
     Window_Length
+    Baseline_Mean_Depth
     Gene_Mean_Depth
     Window_Mean_Depth
     Depth_Ratio
@@ -387,21 +408,20 @@ for my $win (@windows) {
     my $gene_mean = $gene_mean_depth{$gkey};
     my $window_mean = $window_mean_depth{$wkey} // 0;
 
-    my $ratio = "NA";
-    $ratio = $window_mean / $gene_mean
-        if defined $gene_mean && $gene_mean > 0;
+    # A fixed sample-level baseline prevents broad deletions from lowering
+    # Gene_Mean_Depth and normalizing away the deletion signal.
+    my $ratio = $window_mean / $mean_depth;
 
     my ($status, $comment, $is_del_window) = classify_window_depth(
-        gene_mean_depth    => $gene_mean,
-        ratio              => $ratio,
-        min_gene_mean_depth => $min_gene_mean_depth,
-        del_ratio_cutoff   => $del_depth_ratio_cutoff,
+        ratio            => $ratio,
+        del_ratio_cutoff => $del_depth_ratio_cutoff,
     );
 
     my $record = {
         %{$win},
-        gene_mean_depth   => $gene_mean,
-        window_mean_depth => $window_mean,
+        baseline_mean_depth => $mean_depth,
+        gene_mean_depth     => $gene_mean,
+        window_mean_depth   => $window_mean,
         depth_ratio       => $ratio,
         is_del_window     => $is_del_window,
         window_status     => $status,
@@ -420,6 +440,7 @@ for my $win (@windows) {
         $win->{start},
         $win->{end},
         $win->{length},
+        sprintf("%.4f", $mean_depth),
         defined $gene_mean ? sprintf("%.4f", $gene_mean) : "NA",
         sprintf("%.4f", $window_mean),
         ($ratio eq "NA" ? "NA" : sprintf("%.4f", $ratio)),
@@ -458,6 +479,7 @@ print $CAND join("\t", qw(
     End
     Length_bp
     Window_Count
+    Baseline_Mean_Depth
     Gene_Mean_Depth
     Candidate_Mean_Depth
     Mean_Depth_Ratio
@@ -481,6 +503,7 @@ for my $cand (@candidates) {
         $cand->{end},
         $cand->{candidate_length},
         $cand->{window_count},
+        sprintf("%.4f", $cand->{baseline_mean_depth}),
         sprintf("%.4f", $cand->{gene_mean_depth}),
         sprintf("%.4f", $cand->{candidate_mean_depth}),
         sprintf("%.4f", $cand->{mean_depth_ratio}),
@@ -581,14 +604,15 @@ sub validate_bool_01 {
     return 1;
 }
 
-sub validate_nonnegative_number {
+sub validate_positive_number {
     my ($name, $v) = @_;
 
     die "[ERROR] $name must be numeric. Observed: $v\n"
-        unless defined $v && $v =~ /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+        unless defined $v
+        && $v =~ /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
 
-    die "[ERROR] $name must be >= 0. Observed: $v\n"
-        unless $v >= 0;
+    die "[ERROR] $name must be > 0. Observed: $v\n"
+        unless $v > 0;
 
     return 1;
 }
@@ -921,53 +945,82 @@ sub calculate_depth_from_gene_depth_file {
     my $depth_file = $args{depth_file};
     my $gene = $args{gene};
     my $windows_ref = $args{windows_ref};
-    my @windows = @{$windows_ref};
 
     my $gene_start = $gene->{start};
     my $gene_end = $gene->{end};
     my $gene_length = $gene_end - $gene_start + 1;
 
-    die "[ERROR] Invalid gene length for " . $gene->{gene} . ": $gene_start-$gene_end\n"
+    die "[ERROR] Invalid gene length for "
+        . $gene->{gene} . ": $gene_start-$gene_end\n"
         if $gene_length <= 0;
 
-    my @depth_by_offset;
+    # Build a prefix-sum array directly from the sorted samtools depth file.
+    # Unreported positions are explicitly assigned zero depth.
+    my @prefix_sum = (0);
+    my $next_pos = $gene_start;
 
     open my $IN, "<", $depth_file
         or die "[ERROR] Cannot open depth file: $depth_file\n";
 
     while (my $line = <$IN>) {
         chomp $line;
+        $line =~ s/\r$//;
+
         next if $line =~ /^\s*$/;
 
-        my @f = split /\t/, $line;
-        next unless @f >= 3;
+        my @fields = split /\t/, $line, -1;
 
-        my ($chr, $pos, $depth) = @f[0, 1, 2];
+        die "[ERROR] Invalid samtools depth record in $depth_file: $line\n"
+            unless @fields >= 3;
 
-        next unless defined $pos && $pos =~ /^\d+$/;
-        next unless defined $depth && $depth =~ /^\d+$/;
-        next if $pos < $gene_start;
-        next if $pos > $gene_end;
+        my ($chr, $pos, $depth) = @fields[0, 1, 2];
 
-        my $offset = $pos - $gene_start + 1;
-        $depth_by_offset[$offset] = $depth;
+        die "[ERROR] Unexpected chromosome in $depth_file: $line\n"
+            unless defined $chr && $chr eq $gene->{chr};
+
+        die "[ERROR] Invalid position in $depth_file: $line\n"
+            unless defined $pos && $pos =~ /^\d+$/;
+
+        die "[ERROR] Invalid depth in $depth_file: $line\n"
+            unless defined $depth && $depth =~ /^\d+$/;
+
+        die "[ERROR] Position outside gene coordinates in $depth_file: $line\n"
+            if $pos < $gene_start || $pos > $gene_end;
+
+        die "[ERROR] Unsorted or duplicated positions in $depth_file: $line\n"
+            if $pos < $next_pos;
+
+        # Fill any unreported positions before the current record with zero.
+        while ($next_pos < $pos) {
+            push @prefix_sum, $prefix_sum[-1];
+            $next_pos++;
+        }
+
+        push @prefix_sum, $prefix_sum[-1] + $depth;
+        $next_pos++;
     }
 
-    close $IN;
+    close $IN
+        or die "[ERROR] Cannot close depth file: $depth_file\n";
 
-    my @prefix_sum;
-    $prefix_sum[0] = 0;
-
-    for (my $i = 1; $i <= $gene_length; $i++) {
-        my $d = defined $depth_by_offset[$i] ? $depth_by_offset[$i] : 0;
-        $prefix_sum[$i] = $prefix_sum[$i - 1] + $d;
+    # Fill any trailing positions with zero depth.
+    while ($next_pos <= $gene_end) {
+        push @prefix_sum, $prefix_sum[-1];
+        $next_pos++;
     }
 
-    my $gene_mean_depth = $prefix_sum[$gene_length] / $gene_length;
+    die "[ERROR] Prefix-sum length mismatch for "
+        . $gene->{gene} . ": expected "
+        . ($gene_length + 1) . ", observed "
+        . scalar(@prefix_sum) . "\n"
+        unless @prefix_sum == $gene_length + 1;
+
+    my $gene_mean_depth =
+        $prefix_sum[$gene_length] / $gene_length;
 
     my %window_mean_depth;
 
-    for my $win (@windows) {
+    for my $win (@{$windows_ref}) {
         my $wkey = window_key($win);
 
         my $w_start = $win->{start};
@@ -978,38 +1031,32 @@ sub calculate_depth_from_gene_depth_file {
 
         my $w_len = $w_end - $w_start + 1;
 
-        if ($w_len <= 0) {
-            $window_mean_depth{$wkey} = 0;
-            next;
-        }
+        die "[ERROR] Invalid window coordinates for $wkey\n"
+            if $w_len <= 0;
 
         my $left_offset = $w_start - $gene_start + 1;
         my $right_offset = $w_end - $gene_start + 1;
 
-        my $window_depth_sum = $prefix_sum[$right_offset] - $prefix_sum[$left_offset - 1];
-        my $mean = $window_depth_sum / $w_len;
+        my $window_depth_sum =
+            $prefix_sum[$right_offset]
+            - $prefix_sum[$left_offset - 1];
 
-        $window_mean_depth{$wkey} = $mean;
+        $window_mean_depth{$wkey} =
+            $window_depth_sum / $w_len;
     }
 
-    return ($gene_mean_depth, $gene_length, \%window_mean_depth);
+    return (
+        $gene_mean_depth,
+        $gene_length,
+        \%window_mean_depth
+    );
 }
 
 sub classify_window_depth {
     my %args = @_;
 
-    my $gene_mean_depth = $args{gene_mean_depth};
     my $ratio = $args{ratio};
-    my $min_gene_mean_depth = $args{min_gene_mean_depth};
     my $cutoff = $args{del_ratio_cutoff};
-
-    if (!defined $gene_mean_depth || $gene_mean_depth < $min_gene_mean_depth) {
-        return (
-            "Low_gene_depth",
-            "Gene mean depth is lower than MIN_GENE_MEAN_DEPTH; window is not evaluated as deletion",
-            0
-        );
-    }
 
     if (!defined $ratio || $ratio eq "NA") {
         return (
@@ -1163,6 +1210,7 @@ sub build_candidate {
         end                  => $end,
         candidate_length     => $end - $start + 1,
         window_count         => scalar(@wins),
+        baseline_mean_depth  => $first->{baseline_mean_depth},
         gene_mean_depth      => $first->{gene_mean_depth},
         candidate_mean_depth => $candidate_mean_depth,
         mean_depth_ratio     => $mean_depth_ratio,
@@ -1265,19 +1313,24 @@ sub usage {
     return <<'USAGE';
 Usage:
   perl bin/RunGeneMeanDepth.pl \
-    --Config /abs/path/conf/hcm_exondel.conf \
+    --Config /abs/path/conf/exondel.conf \
     --GeneAnnotation /abs/path/db/Annotation/hg19/MANERefSeqGenes.tsv \
     --Bam /abs/path/SAMPLE.target.bam \
     --Sample SAMPLE_ID \
+    --MeanDepth 30 \
     --Out /abs/path/results/SAMPLE/S2_Depth/window_candidates.tsv
 
 Required arguments:
-  --Config         HCMExonDel config file.
-  --GeneAnnotation Genome-build-specific MANE gene annotation TSV.
-  --Bam            Coordinate-sorted and indexed target BAM.
-  --Sample         Sample ID.
-  --Out            Output window_candidates.tsv file. Other S2 outputs are
-                   written to the same directory.
+  --Config          WGSExonDel config file.
+  --GeneAnnotation  Genome-build-specific MANE gene annotation TSV.
+  --Bam             Coordinate-sorted and indexed target BAM.
+  --Sample          Sample ID.
+  --Out             Output window_candidates.tsv file. Other S2 outputs are
+                    written to the same directory.
+
+Optional arguments:
+  --MeanDepth       Fixed depth baseline. Precedence: command line,
+                    MEAN_DEPTH in config, then default 30.
 
 Required config parameters:
   SAMTOOLS
@@ -1285,11 +1338,13 @@ Required config parameters:
   WINDOW_SIZE
   WINDOW_STEP
   MIN_WINDOW_SIZE
-  MIN_GENE_MEAN_DEPTH
   MIN_MAPQ
   EXCLUDE_DUPLICATES
   DEL_DEPTH_RATIO_CUTOFF
   MIN_CONSECUTIVE_DEL_WINDOWS
+
+Optional config parameter:
+  MEAN_DEPTH
 
 Outputs:
   gene_mean_depth.tsv
@@ -1297,11 +1352,14 @@ Outputs:
   window_candidates.tsv
   gene_depth/*.depth.tsv
 
+Depth ratio:
+  Depth_Ratio = Window_Mean_Depth / MeanDepth
+
 Notes:
-  1. HCMExonDel only analyzes genes listed in HCM_CORE_GENE_LIST.
-  2. This script is intended to run on SAMPLE.target.bam, not the original WGS BAM.
-  3. The per-gene depth directory is recreated on each run to prevent stale
+  1. Gene_Mean_Depth is retained as descriptive information only.
+  2. All windows are evaluated against the fixed MeanDepth baseline.
+  3. This script is intended to run on SAMPLE.target.bam, not the original WGS BAM.
+  4. The per-gene depth directory is recreated on each run to prevent stale
      depth files from being reused.
 USAGE
 }
-

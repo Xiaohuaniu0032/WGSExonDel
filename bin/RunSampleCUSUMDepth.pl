@@ -31,16 +31,17 @@ use Cwd qw(abs_path);
 #   N_Bins Baseline Mean_Depth Mean_Ratio Min_Ratio Max_CUSUM Type Depth_File
 #
 # Notes:
-#   1. This script does not define algorithm defaults.
-#   2. All CUSUM parameters must be explicitly provided in config.
-#   3. CUSUM_BASELINE can be "auto" or a numeric value.
+#   1. MeanDepth is the fixed baseline shared with window-level depth analysis.
+#   2. MeanDepth precedence: --MeanDepth, MEAN_DEPTH in config, then default 30.
+#   3. CUSUM algorithm thresholds are read from config.
 #   4. Coordinates are inherited from CUSUMDepthDel.pl.
 # ============================================================
 
 my %opt;
 
 GetOptions(
-    "Config=s" => \$opt{config},
+    "Config=s"     => \$opt{config},
+    "MeanDepth=f"  => \$opt{mean_depth},
     "InDir=s"       => \$opt{in_dir},
     "GeneSummary=s" => \$opt{gene_summary},
     "Out=s"         => \$opt{out},
@@ -83,7 +84,14 @@ make_path($out_parent) if defined $out_parent && $out_parent ne "." && !-d $out_
 
 my %conf = read_config($opt{config});
 
-my $baseline     = get_conf_required(\%conf, "CUSUM_BASELINE");
+if (!defined $opt{mean_depth} && exists $conf{MEAN_DEPTH}) {
+    $opt{mean_depth} = $conf{MEAN_DEPTH};
+}
+
+$opt{mean_depth} = 30 unless defined $opt{mean_depth};
+
+validate_positive_number("MeanDepth", $opt{mean_depth});
+
 my $bin_size     = get_conf_required(\%conf, "CUSUM_BIN_SIZE");
 my $k            = get_conf_required(\%conf, "CUSUM_K");
 my $h            = get_conf_required(\%conf, "CUSUM_H");
@@ -94,7 +102,6 @@ my $edge_ratio   = get_conf_required(\%conf, "CUSUM_EDGE_RATIO");
 my $recover_ratio = get_conf_required(\%conf, "CUSUM_RECOVER_RATIO");
 my $recover_bins = get_conf_required(\%conf, "CUSUM_RECOVER_BINS");
 
-validate_baseline("CUSUM_BASELINE", $baseline);
 validate_positive_integer("CUSUM_BIN_SIZE", $bin_size);
 validate_nonnegative_number("CUSUM_K", $k);
 validate_positive_number("CUSUM_H", $h);
@@ -112,7 +119,7 @@ log_msg("Gene summary       : $opt{gene_summary}");
 log_msg("Merged output      : $opt{out}");
 log_msg("Perl               : $opt{perl}");
 log_msg("CUSUM script       : $opt{script}");
-log_msg("CUSUM_BASELINE     : $baseline");
+log_msg("MeanDepth baseline : $opt{mean_depth}X");
 log_msg("CUSUM_BIN_SIZE     : $bin_size");
 log_msg("CUSUM_K            : $k");
 log_msg("CUSUM_H            : $h");
@@ -123,7 +130,10 @@ log_msg("CUSUM_EDGE_RATIO   : $edge_ratio");
 log_msg("CUSUM_RECOVER_RATIO: $recover_ratio");
 log_msg("CUSUM_RECOVER_BINS : $recover_bins");
 
-my %gene_metadata = read_gene_summary($opt{gene_summary});
+my %gene_metadata = read_gene_summary(
+    $opt{gene_summary},
+    $opt{mean_depth},
+);
 
 my @depth_files = sort glob("$opt{in_dir}/*.depth.tsv");
 
@@ -132,7 +142,7 @@ die "[ERROR] No *.depth.tsv files found in $opt{in_dir}\n"
 
 log_msg("Input depth files found: " . scalar(@depth_files));
 
-my $temp_dir = tempdir("HCMExonDel_CUSUM_XXXXXX", TMPDIR => 1, CLEANUP => 1);
+my $temp_dir = tempdir("WGSExonDel_CUSUM_XXXXXX", TMPDIR => 1, CLEANUP => 1);
 log_msg("Temporary CUSUM directory: $temp_dir");
 
 my @cusum_files;
@@ -157,7 +167,7 @@ for my $depth_file (@depth_files) {
         "--In",           $depth_file,
         "--Out",          $cusum_out,
         "--BinSize",      $bin_size,
-        "--Baseline",     $baseline,
+        "--MeanDepth",    $opt{mean_depth},
         "--K",            $k,
         "--H",            $h,
         "--EdgeRatio",    $edge_ratio,
@@ -189,7 +199,7 @@ exit 0;
 # ============================================================
 
 sub read_gene_summary {
-    my ($file) = @_;
+    my ($file, $expected_mean_depth) = @_;
 
     open my $IN, "<", $file
         or die "[ERROR] Cannot open gene-depth summary $file: $!\n";
@@ -202,7 +212,7 @@ sub read_gene_summary {
     my @columns = split /\t/, $header, -1;
     my %index = map { $columns[$_] => $_ } 0 .. $#columns;
 
-    for my $required (qw/SampleID Gene Classification Transcript Depth_File/) {
+    for my $required (qw/SampleID Gene Classification Transcript Baseline_Mean_Depth Depth_File/) {
         die "[ERROR] Required column '$required' missing from $file\n"
             unless exists $index{$required};
     }
@@ -216,8 +226,19 @@ sub read_gene_summary {
         die "[ERROR] Column count mismatch in $file: $line\n"
             unless @fields == @columns;
         my $depth_file = $fields[$index{Depth_File}];
+        my $baseline = $fields[$index{Baseline_Mean_Depth}];
+
         die "[ERROR] Empty Depth_File in $file\n"
             unless defined $depth_file && $depth_file ne "";
+
+        die "[ERROR] Invalid Baseline_Mean_Depth in $file: $baseline\n"
+            unless defined $baseline
+            && $baseline =~ /^(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/
+            && $baseline > 0;
+
+        die "[ERROR] Baseline mismatch between gene summary and CUSUM input: "
+          . "gene summary=$baseline, MeanDepth=$expected_mean_depth\n"
+            if abs($baseline - $expected_mean_depth) > 0.000051;
         die "[ERROR] Duplicate Depth_File '$depth_file' in $file\n"
             if exists $metadata{$depth_file};
         $metadata{$depth_file} = {
@@ -393,16 +414,6 @@ sub get_conf_required {
     return $conf_ref->{$key};
 }
 
-sub validate_baseline {
-    my ($name, $v) = @_;
-
-    return 1 if defined $v && $v eq "auto";
-
-    validate_positive_number($name, $v);
-
-    return 1;
-}
-
 sub validate_fraction {
     my ($name, $v) = @_;
 
@@ -521,7 +532,8 @@ sub usage {
     return <<'USAGE';
 Usage:
   perl bin/RunSampleCUSUMDepth.pl \
-    --Config /absolute/path/hcm_exondel.conf \
+    --Config /absolute/path/conf/exondel.conf \
+    --MeanDepth 30 \
     --InDir /absolute/path/S2_Depth/gene_depth \
     --GeneSummary /absolute/path/S2_Depth/gene_mean_depth.tsv \
     --Out /absolute/path/S2_Depth/cusum_events.tsv \
@@ -529,12 +541,16 @@ Usage:
     --Script /absolute/path/bin/CUSUMDepthDel.pl
 
 Required arguments:
-  --Config        HCMExonDel configuration file.
+  --Config        WGSExonDel configuration file.
   --InDir         Directory containing per-gene base-depth files.
   --GeneSummary   Gene-level summary containing Depth_File metadata.
   --Out           Combined sample-level CUSUM event table.
   --Perl          Perl executable.
   --Script        CUSUMDepthDel.pl path.
+
+Optional arguments:
+  --MeanDepth     Fixed depth baseline. Precedence: command line,
+                  MEAN_DEPTH in config, then default 30.
 
 Per-gene CUSUM outputs are temporary and are removed after merging.
 USAGE

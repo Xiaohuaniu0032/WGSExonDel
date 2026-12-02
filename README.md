@@ -61,6 +61,20 @@ All downstream analyses use the generated `SAMPLE.target.bam`, the original WGS 
 
 TLEN quality-control plotting is optional and controlled by `RUN_TLEN_QC` in the configuration file. Discordant-pair extraction and clustering remain part of the workflow.
 
+## Depth baseline
+
+`MEAN_DEPTH` is the shared fixed baseline for both window-level depth-ratio analysis and CUSUM analysis. Its default value is `30` (30X).
+
+The window-level depth ratio is calculated as:
+
+```text
+Depth_Ratio = Window_Mean_Depth / MEAN_DEPTH
+```
+
+`Gene_Mean_Depth` is still reported in `gene_mean_depth.tsv` and `window_depth_ratio.tsv` as a descriptive QC metric, but it is not used as the normalization baseline or as a filter for evaluating windows. This avoids masking a broad deletion when the deletion itself lowers the mean depth across most of a gene.
+
+The same `MEAN_DEPTH` value is passed to CUSUM, so the two depth-based analyses use a consistent baseline. Set `MEAN_DEPTH` in `conf/exondel.conf` to match the expected sequencing depth of the samples when it differs from the default. The former `MIN_GENE_MEAN_DEPTH` and `CUSUM_BASELINE=auto` settings are no longer used.
+
 ## Evidence integration
 
 Only split-read clusters that pass the configured support and breakpoint filters are used to define candidate events. Depth-only or discordant-only signals are not independently reported as merged candidates.
@@ -119,11 +133,12 @@ At minimum, set the following entries in `conf/exondel.conf` to valid absolute p
 PYTHON=/absolute/path/to/python3
 SAMTOOLS=/absolute/path/to/samtools
 HCM_CORE_GENE_LIST=/absolute/path/to/WGSExonDel/db/Genes/HCMClassic8Genes.tsv
+MEAN_DEPTH=30
 ```
 
 The gene list is a tab-delimited file with a `Gene` column. The first column contains gene symbols, an `Evidence` or `Classification` column can be used to provide gene-level classification information. See `db/Genes/HCMClassic8Genes.tsv` for an example.
 
-Algorithm thresholds, thread settings, target-region flank size, and optional TLEN QC are also configured in this file.
+Algorithm thresholds, the shared depth baseline (`MEAN_DEPTH`), thread settings, target-region flank size, and optional TLEN QC are also configured in this file.
 
 ### 3. Prepare the BAM list
 
@@ -261,6 +276,7 @@ Database sources and preparation instructions are described in the relevant subd
 - Breakpoints in repetitive, low-complexity, or poorly mappable regions may not be reliably detected.
 - Performance can be affected by sequencing depth, mapping quality, GC bias, local mappability, and library insert-size distribution.
 - The included test outputs demonstrate workflow execution and file formats, they do not establish analytical sensitivity, specificity, precision, or clinical validity.
+- The checked-in `test/results` are historical snapshots from the previous depth-baseline implementation. Regenerate them with the current configuration before using them as expected outputs for the shared `MEAN_DEPTH` workflow.
 - Evidence level is not equivalent to pathogenicity. Candidates must be reviewed in the context of the phenotype, inheritance, family segregation, and orthogonal validation results.
 
 ## Citation and license

@@ -11,9 +11,9 @@ use Cwd qw(abs_path);
 use FindBin qw($Bin);
 
 # ============================================================
-# HCMExonDel.pl
+# WGSExonDel.pl
 #
-# Main pipeline generator for HCM exon-level deletion detection.
+# Main pipeline generator for exon-level deletion detection.
 #
 # Function:
 #   Generate one executable run shell for each BAM sample.
@@ -42,7 +42,7 @@ use FindBin qw($Bin);
 #   Step 12. annotate_candidates
 #
 # Design notes:
-#   1. HCMExonDel only analyzes HCM core genes.
+#   1. The configured gene list defines the target genes to analyze.
 #   2. The original WGS BAM is used only by ExtractTargetBAM.pl.
 #   3. All downstream analyses use SAMPLE.target.bam.
 #   4. MergeEvidence.pl writes high-quality depth, split and discordant
@@ -50,7 +50,7 @@ use FindBin qw($Bin);
 #      as the candidate event backbone.
 #   5. Depth and discordant signals remain supporting evidence; the
 #      existing candidate-level evidence rules are unchanged.
-#   6. HCMExonDel.pl reads EVIDENCE_OVERLAP_FRACTION from config and
+#   6. WGSExonDel.pl reads EVIDENCE_OVERLAP_FRACTION from config and
 #      passes it to MergeEvidence.pl as --MinOverlap.
 # ============================================================
 
@@ -84,7 +84,7 @@ die "[ERROR] BAM list file not found: $bam_list\n"
     unless defined $bam_list && -s $bam_list;
 
 my $project_root = abs_path($Bin);
-die "[ERROR] Cannot resolve HCMExonDel project root: $Bin\n"
+die "[ERROR] Cannot resolve WGSExonDel project root: $Bin\n"
     unless defined $project_root && -d $project_root;
 
 $genome_build = lc($genome_build);
@@ -126,9 +126,9 @@ my @required_config_keys = qw(
     PYTHON SAMTOOLS HCM_CORE_GENE_LIST
     TARGET_REGION_FLANK TARGET_BAM_THREADS
     MIN_MAPQ EXCLUDE_DUPLICATES
-    WINDOW_SIZE WINDOW_STEP MIN_WINDOW_SIZE MIN_GENE_MEAN_DEPTH
+    WINDOW_SIZE WINDOW_STEP MIN_WINDOW_SIZE
     DEL_DEPTH_RATIO_CUTOFF MIN_CONSECUTIVE_DEL_WINDOWS
-    CUSUM_BASELINE CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
+    CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
     CUSUM_MIN_BINS CUSUM_MIN_LEN CUSUM_EDGE_RATIO CUSUM_RECOVER_RATIO CUSUM_RECOVER_BINS
     SPLIT_READ_THREADS SA_SPLIT_CLUSTER_WINDOW SA_SPLIT_MIN_SUPPORT_READS
     RUN_TLEN_QC MIN_DISCORDANT_INSERT_SIZE MIN_DISCORDANT_PAIRS
@@ -160,8 +160,10 @@ validate_positive_integer("DISCORDANT_READ_THREADS", $discordant_read_threads);
 my $evidence_overlap_fraction = get_conf_required(\%CONF, "EVIDENCE_OVERLAP_FRACTION");
 validate_fraction("EVIDENCE_OVERLAP_FRACTION", $evidence_overlap_fraction);
 
+my $mean_depth = exists $CONF{MEAN_DEPTH} ? $CONF{MEAN_DEPTH} : 30;
+validate_positive_number("MEAN_DEPTH", $mean_depth);
+
 my %CUSUM = (
-    baseline      => get_conf_required(\%CONF, "CUSUM_BASELINE"),
     bin_size      => get_conf_required(\%CONF, "CUSUM_BIN_SIZE"),
     k             => get_conf_required(\%CONF, "CUSUM_K"),
     h             => get_conf_required(\%CONF, "CUSUM_H"),
@@ -285,6 +287,7 @@ print_summary(
     python                      => $python,
     samtools                    => $samtools,
     run_tlen_qc                 => $run_tlen_qc,
+    mean_depth                  => $mean_depth,
     target_region_flank         => $target_region_flank,
     target_bam_threads          => $target_bam_threads,
     split_read_threads          => $split_read_threads,
@@ -319,6 +322,7 @@ for my $item (@samples) {
         conf_ref                    => \%CONF,
         run_info                    => "$DIR{sample}/run_info.tsv",
         run_tlen_qc                 => $run_tlen_qc,
+        mean_depth                  => $mean_depth,
         depth_ratio_cutoff          => get_conf_required(\%CONF, "DEL_DEPTH_RATIO_CUTOFF"),
         evidence_overlap_fraction   => $evidence_overlap_fraction,
         script_ref                  => \%SCRIPT,
@@ -361,6 +365,7 @@ sub write_sample_shell {
     my $conf_ref                  = $args{conf_ref};
     my $run_info                  = $args{run_info};
     my $run_tlen_qc               = $args{run_tlen_qc};
+    my $mean_depth                = $args{mean_depth};
     my $depth_ratio_cutoff        = $args{depth_ratio_cutoff};
     my $evidence_overlap_fraction = $args{evidence_overlap_fraction};
     my $script_ref                = $args{script_ref};
@@ -413,6 +418,7 @@ sub write_sample_shell {
         perl            => $perl,
         python          => $python,
         samtools        => $samtools,
+        mean_depth      => $mean_depth,
         conf_ref        => $conf_ref,
     );
 
@@ -437,6 +443,7 @@ sub write_sample_shell {
         "--GeneAnnotation", shell_quote($gene_txt),
         "--Bam",            shell_quote($out_ref->{target_bam}),
         "--Sample",         shell_quote($sample),
+        "--MeanDepth",      shell_quote($mean_depth),
         "--Out",            shell_quote($out_ref->{window_candidates}),
     );
     write_cmd($SH, "Step 01: gene_mean_depth_and_window_ratio", $cmd,
@@ -447,6 +454,7 @@ sub write_sample_shell {
         shell_quote($perl),
         shell_quote($script_ref->{sample_cusum}),
         "--Config",      shell_quote($config),
+        "--MeanDepth",   shell_quote($mean_depth),
         "--InDir",       shell_quote($out_ref->{gene_depth_dir}),
         "--GeneSummary", shell_quote($out_ref->{gene_mean_depth}),
         "--Out",         shell_quote($out_ref->{cusum_events}),
@@ -638,7 +646,7 @@ sub write_header {
 set -euo pipefail
 
 ############################################################
-# Auto-generated by HCMExonDel.pl
+# Auto-generated by WGSExonDel.pl
 #
 # Sample       : $sample
 # Config       : $config
@@ -856,8 +864,8 @@ sub read_config {
     my %allowed = map { $_ => 1 } qw(
         PYTHON SAMTOOLS HCM_CORE_GENE_LIST TARGET_REGION_FLANK TARGET_BAM_THREADS
         MIN_MAPQ EXCLUDE_DUPLICATES WINDOW_SIZE WINDOW_STEP MIN_WINDOW_SIZE
-        MIN_GENE_MEAN_DEPTH DEL_DEPTH_RATIO_CUTOFF MIN_CONSECUTIVE_DEL_WINDOWS
-        CUSUM_BASELINE CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
+        MEAN_DEPTH DEL_DEPTH_RATIO_CUTOFF MIN_CONSECUTIVE_DEL_WINDOWS
+        CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
         CUSUM_MIN_BINS CUSUM_MIN_LEN CUSUM_EDGE_RATIO CUSUM_RECOVER_RATIO
         CUSUM_RECOVER_BINS SPLIT_READ_THREADS SA_SPLIT_CLUSTER_WINDOW
         SA_SPLIT_MIN_SUPPORT_READS RUN_TLEN_QC TLEN_MAX_PAIRS TLEN_THREADS
@@ -954,7 +962,6 @@ sub resolve_config_path {
 sub validate_cusum_params {
     my ($cusum_ref) = @_;
 
-    validate_baseline("CUSUM_BASELINE",              $cusum_ref->{baseline});
     validate_positive_integer("CUSUM_BIN_SIZE",       $cusum_ref->{bin_size});
     validate_nonnegative_number("CUSUM_K",            $cusum_ref->{k});
     validate_positive_number("CUSUM_H",               $cusum_ref->{h});
@@ -964,16 +971,6 @@ sub validate_cusum_params {
     validate_fraction("CUSUM_EDGE_RATIO",             $cusum_ref->{edge_ratio});
     validate_fraction("CUSUM_RECOVER_RATIO",          $cusum_ref->{recover_ratio});
     validate_positive_integer("CUSUM_RECOVER_BINS",   $cusum_ref->{recover_bins});
-
-    return 1;
-}
-
-sub validate_baseline {
-    my ($name, $v) = @_;
-
-    return 1 if defined $v && $v eq "auto";
-
-    validate_positive_number($name, $v);
 
     return 1;
 }
@@ -1201,7 +1198,7 @@ sub print_summary {
 
     print "\n";
     print "============================================================\n";
-    print "HCMExonDel pipeline setup\n";
+    print "WGSExonDel pipeline setup\n";
     print "============================================================\n";
     print "Config             : $args{config}\n";
     print "Project root       : $args{project_root}\n";
@@ -1248,12 +1245,15 @@ sub print_summary {
     print "EVIDENCE_OVERLAP_FRACTION : $args{evidence_overlap_fraction}\n";
 
     print "\n";
+    print "Depth baseline\n";
+    print "------------------------------------------------------------\n";
+    print "MEAN_DEPTH          : $args{mean_depth}\n";
+
+    print "\n";
     print "CUSUM parameters\n";
     print "------------------------------------------------------------\n";
 
     my $c = $args{cusum_ref};
-
-    print "CUSUM_BASELINE      : $c->{baseline}\n";
     print "CUSUM_BIN_SIZE      : $c->{bin_size}\n";
     print "CUSUM_K             : $c->{k}\n";
     print "CUSUM_H             : $c->{h}\n";
@@ -1272,6 +1272,7 @@ sub write_run_info_shell {
 
     my @metadata = (
         [SampleID        => $args{sample}],
+        [MeanDepth       => $args{mean_depth}],
         [OriginalBAM     => $args{bam}],
         [ConfigFile      => $args{config}],
         [GenomeBuild     => $args{genome_build}],
@@ -1319,14 +1320,14 @@ sub write_run_info_shell {
 sub usage {
     return <<'USAGE';
 Usage:
-  perl HCMExonDel.pl \
-    --Config conf/hcm_exondel.conf \
+  perl WGSExonDel.pl \
+    --Config conf/exondel.conf \
     --BamList bam.list \
     --OutDir results \
     --GenomeBuild hg38
 
 Required:
-  --Config      HCMExonDel configuration file.
+  --Config      WGSExonDel configuration file.
   --BamList     TAB-delimited BAM list with two columns:
                   SampleID    /absolute/path/to/sample.bam
 
@@ -1354,7 +1355,7 @@ Workflow:
   Step 12. Annotate candidates
 
 Notes:
-  1. HCMExonDel analyzes the genes listed in HCM_CORE_GENE_LIST.
+  1. WGSExonDel analyzes the genes listed in HCM_CORE_GENE_LIST.
   2. The original WGS BAM is used only to generate SAMPLE.target.bam.
   3. All downstream analyses use SAMPLE.target.bam.
   4. Split-read clusters define candidate events; depth and discordant
@@ -1363,8 +1364,8 @@ Notes:
   6. Existing run_SAMPLE.sh files are overwritten when regenerated.
 
 Example:
-  perl HCMExonDel.pl \
-    --Config conf/hcm_exondel.conf \
+  perl WGSExonDel.pl \
+    --Config conf/exondel.conf \
     --BamList example/input_bam.list \
     --OutDir test/test_results
 
