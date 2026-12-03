@@ -502,8 +502,8 @@ sub write_sample_shell {
         '--GeneList', $core_gene_list,
         '--OutDir', $dir_ref->{split},
     );
-    write_cmd($SH, 'Step 05A: rescue_soft_clipped_reads', $cmd,
-        "$dir_ref->{log}/05A.rescue_soft_clipped_reads.log");
+    write_cmd($SH, 'Step 06: rescue_soft_clipped_reads', $cmd,
+        "$dir_ref->{log}/06.rescue_soft_clipped_reads.log");
 
     $cmd = command_line(
         $perl, $script_ref->{split_merge},
@@ -511,8 +511,8 @@ sub write_sample_shell {
         '--SoftClipInput', $out_ref->{softclip_candidates},
         '--Out', $out_ref->{split_evidence},
     );
-    write_cmd($SH, 'Step 06: merge_sa_and_softclip_evidence', $cmd,
-        "$dir_ref->{log}/06.merge_split_read_evidence.log");
+    write_cmd($SH, 'Step 07: merge_sa_and_softclip_evidence', $cmd,
+        "$dir_ref->{log}/07.merge_split_read_evidence.log");
 
     $cmd = command_line(
         $perl, $script_ref->{split_cluster},
@@ -520,8 +520,8 @@ sub write_sample_shell {
         '--Input', $out_ref->{split_evidence},
         '--ClustersOut', $out_ref->{split_clusters},
     );
-    write_cmd($SH, 'Step 07: cluster_combined_split_read_evidence', $cmd,
-        "$dir_ref->{log}/07.cluster_split_read_evidence.log");
+    write_cmd($SH, 'Step 08: cluster_combined_split_read_evidence', $cmd,
+        "$dir_ref->{log}/08.cluster_split_read_evidence.log");
 
     if ($run_tlen_qc) {
         $cmd = command_line(
@@ -530,8 +530,8 @@ sub write_sample_shell {
             '--Bam', $out_ref->{target_bam},
             '--Out', $out_ref->{valid_tlen_tmp},
         );
-        write_cmd($SH, 'Step 08: extract_valid_tlen', $cmd,
-            "$dir_ref->{log}/08.extract_tlen.log");
+        write_cmd($SH, 'Step 09: extract_valid_tlen', $cmd,
+            "$dir_ref->{log}/09.extract_tlen.log");
 
         $cmd = command_line(
             $python, $script_ref->{tlen_plot},
@@ -540,19 +540,19 @@ sub write_sample_shell {
             '--Summary', $out_ref->{tlen_summary},
             '--Sample', $sample,
         );
-        write_cmd($SH, 'Step 09: plot_tlen_distribution', $cmd,
-            "$dir_ref->{log}/09.tlen_plot.log");
+        write_cmd($SH, 'Step 10: plot_tlen_distribution', $cmd,
+            "$dir_ref->{log}/10.tlen_plot.log");
         print {$SH} 'rm -f ', shell_quote($out_ref->{valid_tlen_tmp}), "\n\n";
     }
     else {
         my @remove = @{$out_ref}{qw(valid_tlen_tmp tlen_summary tlen_plot_pdf)};
         print {$SH} 'rm -f ', join(' ', map { shell_quote($_) } @remove), "\n\n";
-        write_cmd($SH, 'Step 08: TLEN QC skipped',
+        write_cmd($SH, 'Step 09: TLEN QC skipped',
             command_line('echo', '[INFO] RUN_TLEN_QC=0; TLEN QC skipped'),
-            "$dir_ref->{log}/08.extract_tlen.log");
-        write_cmd($SH, 'Step 09: TLEN plot skipped',
+            "$dir_ref->{log}/09.extract_tlen.log");
+        write_cmd($SH, 'Step 10: TLEN plot skipped',
             command_line('echo', '[INFO] RUN_TLEN_QC=0; TLEN plot skipped'),
-            "$dir_ref->{log}/09.tlen_plot.log");
+            "$dir_ref->{log}/10.tlen_plot.log");
     }
 
     $cmd = command_line(
@@ -562,8 +562,8 @@ sub write_sample_shell {
         '--Sample', $sample,
         '--Out', $out_ref->{discordant_pairs},
     );
-    write_cmd($SH, 'Step 10: extract_discordant_pairs', $cmd,
-        "$dir_ref->{log}/10.extract_discordant_pairs.log");
+    write_cmd($SH, 'Step 11: extract_discordant_pairs', $cmd,
+        "$dir_ref->{log}/11.extract_discordant_pairs.log");
 
     $cmd = command_line(
         $perl, $script_ref->{discordant_cluster},
@@ -571,8 +571,8 @@ sub write_sample_shell {
         '--Input', $out_ref->{discordant_pairs},
         '--ClustersOut', $out_ref->{discordant_clusters},
     );
-    write_cmd($SH, 'Step 11: cluster_discordant_pairs', $cmd,
-        "$dir_ref->{log}/11.cluster_discordant_pairs.log");
+    write_cmd($SH, 'Step 12: cluster_discordant_pairs', $cmd,
+        "$dir_ref->{log}/12.cluster_discordant_pairs.log");
 
     $cmd = command_line(
         $perl, $script_ref->{merge},
@@ -586,8 +586,8 @@ sub write_sample_shell {
         '--MinOverlap', $evidence_overlap_fraction,
         '--Out', $out_ref->{merged},
     );
-    write_cmd($SH, 'Step 12: merge_split_depth_discordant_evidence', $cmd,
-        "$dir_ref->{log}/12.merge_evidence.log");
+    write_cmd($SH, 'Step 13: merge_split_depth_discordant_evidence', $cmd,
+        "$dir_ref->{log}/13.merge_evidence.log");
 
     $cmd = command_line(
         $perl, $script_ref->{annotate},
@@ -597,8 +597,8 @@ sub write_sample_shell {
         '--Input', $out_ref->{merged},
         '--Out', $out_ref->{annotated},
     );
-    write_cmd($SH, 'Step 13: annotate_candidates', $cmd,
-        "$dir_ref->{log}/13.annotate_candidates.log");
+    write_cmd($SH, 'Step 14: annotate_candidates', $cmd,
+        "$dir_ref->{log}/14.annotate_candidates.log");
 
     my @final_messages = (
         "[INFO] Genome build: $genome_build",
@@ -665,14 +665,14 @@ HEADER
 #   03. Plot depth ratio
 #   04. Extract SA split reads
 #   05. Annotate SA split-read breakpoints
-#   05A. Rescue soft-clipped sequences
-#   06. Merge SA and SoftClip read-level evidence
-#   07. Cluster combined split-read evidence
-#   08-09. Optional TLEN QC
-#   10. Extract discordant read pairs
-#   11. Cluster discordant read pairs
-#   12. Integrate split-read, depth and discordant evidence
-#   13. Annotate candidate exons
+#   06. Rescue soft-clipped sequences
+#   07. Merge SA and SoftClip read-level evidence
+#   08. Cluster combined split-read evidence
+#   09-10. Optional TLEN QC
+#   11. Extract discordant read pairs
+#   12. Cluster discordant read pairs
+#   13. Integrate split-read, depth and discordant evidence
+#   14. Annotate candidate exons
 #
 # SA takes priority over nearby SoftClip evidence from the same read
 # to prevent double-counting during split-read clustering.
@@ -1173,15 +1173,15 @@ Workflow:
   Step 03. Generate depth-ratio plot
   Step 04. Extract raw SA split reads
   Step 05. Annotate SA split-read breakpoints
-  Step 05A. Rescue soft-clipped sequences
-  Step 06. Merge SA and SoftClip read-level evidence
-  Step 07. Cluster combined split-read evidence
-  Step 08. Extract TLEN values (optional)
-  Step 09. Plot TLEN distribution (optional)
-  Step 10. Extract discordant read pairs
-  Step 11. Cluster discordant read pairs
-  Step 12. Integrate split-read, depth, and discordant evidence
-  Step 13. Annotate candidates
+  Step 06. Rescue soft-clipped sequences
+  Step 07. Merge SA and SoftClip read-level evidence
+  Step 08. Cluster combined split-read evidence
+  Step 09. Extract TLEN values (optional)
+  Step 10. Plot TLEN distribution (optional)
+  Step 11. Extract discordant read pairs
+  Step 12. Cluster discordant read pairs
+  Step 13. Integrate split-read, depth, and discordant evidence
+  Step 14. Annotate candidates
 
 Notes:
   1. The configured gene list defines the target genes to analyze.
