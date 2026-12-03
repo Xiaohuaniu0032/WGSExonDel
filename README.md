@@ -1,87 +1,105 @@
 # WGSExonDel
 
-WGSExonDel is a configurable bioinformatics workflow for detecting and prioritizing candidate exon-level deletions from short-read whole-genome sequencing (WGS) BAM files. It analyzes a user-defined set of disease-associated genes and integrates read-depth, split-read, and discordant read-pair evidence.
+WGSExonDel is a configurable bioinformatics workflow for detecting and prioritizing candidate exon-level deletions from short-read whole-genome sequencing (WGS) BAM files. It analyzes a user-defined disease-associated gene list and integrates read-depth, split-read, and discordant read-pair evidence.
 
-The workflow is designed for targeted reanalysis of WGS data. It does not perform genome-wide structural-variant calling.
+The workflow is designed for targeted reanalysis of WGS data. It is not a genome-wide structural-variant caller.
 
-> **Research use only.** WGSExonDel is not a clinical diagnostic tool. All candidate events require manual review and independent experimental validation.
+> **Research use only.** WGSExonDel is not a clinical diagnostic tool. Candidate events require manual review and independent experimental validation.
 
 ## Overview
 
-WGSExonDel uses three complementary evidence types:
+WGSExonDel combines three complementary evidence types:
 
-- **Read depth:** gene- and window-level depth analysis, followed by base-level CUSUM detection of deletion-supporting intervals.
-- **Split reads:** primary and supplementary alignment (SA) records are used to infer deletion breakpoints and cluster supporting reads.
-- **Discordant read pairs:** deletion-like paired-end fragments are extracted directly from the target BAM and clustered by genomic interval.
+- **Read depth:** gene-level and window-level depth analysis, followed by CUSUM detection of deletion-supporting intervals.
+- **Split reads:** SA-tag records are used to infer deletion breakpoints. Soft-clipped sequences are also rescued against the configured reference FASTA. Both evidence sources are merged and clustered.
+- **Discordant read pairs:** deletion-like read pairs are extracted directly from the target BAM and clustered by genomic interval.
 
-The split-read cluster defines each candidate event. Depth and discordant evidence are used to support and prioritize the split-read-defined interval.
+Passing split-read clusters define candidate events. Read-depth and discordant evidence are then used to support and prioritize these candidates. Depth-only or discordant-only signals are not independently promoted to merged candidates.
 
-The default configuration uses `db/Genes/HCMClassic8Genes.tsv`. The gene list can be replaced to analyze another disease-associated gene set. The current configuration key is `HCM_CORE_GENE_LIST`, despite its legacy name, it specifies the target gene list and is not restricted to HCM.
+The default gene list is `db/Genes/HCMClassic8Genes.tsv`. The gene list can be replaced to analyze other disease-associated genes. The configuration key `HCM_CORE_GENE_LIST` retains its legacy name and is not restricted to hypertrophic cardiomyopathy.
 
 ## Workflow
 
-The main script, `WGSExonDel.pl`, validates the inputs and configuration, then generates one executable shell script per sample. It does not run the complete analysis itself.
+The original WGS BAM is first reduced to a target BAM containing the selected genes and their configured flanking regions. All downstream analyses use this target BAM.
 
 ```text
-Input WGS BAM
-     |
-     v
-S1_TargetBam
-  Extract selected genes and flanking regions
-     |
-     +----------------------+----------------------+
-     |                      |                      |
-     v                      v                      v
-S2_Depth              S3_SplitReads         S4_DiscordantReads
-Depth and CUSUM       Extract, annotate     Extract and cluster
-evidence              and cluster split     discordant pairs
-                      reads
-                             |                      |
-                             +----------+-----------+
-                                        |
-                                        v
-                                  S5_Candidates
-                              Integrate evidence
-                                        |
-                                        v
-                                   S6_Report
-                              MANE gene/exon annotation
+Original WGS BAM
+       |
+       v
+  S1_TargetBam
+       |
+       v
+  SAMPLE.target.bam
+       |
+       +--------------------+---------------------+
+       |                    |                     |
+       v                    v                     v
+   S2_Depth            S3_SplitReads       S4_DiscordantReads
+   Depth and           SA and SoftClip     Discordant-pair
+   CUSUM evidence      evidence            evidence
+       |                    |                     |
+       +--------------------+---------------------+
+                            |
+                            v
+                      S5_Candidates
+                    Evidence integration
+                            |
+                            v
+                        S6_Report
+                    MANE gene and exon annotation
 ```
 
-All downstream analyses use the generated `SAMPLE.target.bam`, the original WGS BAM is used only for target-region extraction.
+The generated sample shell script runs the following numbered steps in order. Optional TLEN quality control retains its assigned step numbers when skipped.
+
+| Step | Stage | Operation |
+|---|---|---|
+| 00 | S1_TargetBam | Extract the target BAM |
+| 01 | S2_Depth | Calculate gene and window depth |
+| 02 | S2_Depth | Detect CUSUM depth evidence |
+| 03 | S2_Depth | Generate the depth-ratio plot |
+| 04 | S3_SplitReads | Extract SA split reads |
+| 05 | S3_SplitReads | Infer and annotate SA breakpoints |
+| 06 | S3_SplitReads | Rescue soft-clipped sequences |
+| 07 | S3_SplitReads | Merge SA and SoftClip read-level evidence |
+| 08 | S3_SplitReads | Cluster combined split-read evidence |
+| 09 | S4_DiscordantReads | Extract TLEN values for optional QC |
+| 10 | S4_DiscordantReads | Plot the TLEN distribution for optional QC |
+| 11 | S4_DiscordantReads | Extract discordant read pairs |
+| 12 | S4_DiscordantReads | Cluster discordant read pairs |
+| 13 | S5_Candidates | Integrate split-read, depth, and discordant evidence |
+| 14 | S6_Report | Annotate candidate genes and exons |
 
 | Stage | Main scripts | Purpose |
 |---|---|---|
-| **S1_TargetBam** | `ExtractTargetBAM.pl` | Extract selected gene regions plus `TARGET_REGION_FLANK` from the original WGS BAM. |
-| **S2_Depth** | `RunGeneMeanDepth.pl`, `RunSampleCUSUMDepth.pl`, `CUSUMDepthDel.pl`, `PlotDepthRatio.py` | Calculate gene/window depth, identify low-depth windows, detect CUSUM deletion-supporting intervals, and generate a depth-ratio plot. |
-| **S3_SplitReads** | `ExtractSASplitReads.pl`, `IdentifyIntragenicDeletions.pl`, `ClusterSASplitReads.pl` | Extract primary/SA read records, infer deletion breakpoints, annotate split-read records, and cluster valid deletion-supporting reads. |
-| **S4_DiscordantReads** | `ExtractValidTLEN.pl`, `PlotTLENDistribution.py`, `ExtractDiscordantPairs.pl`, `ClusterDiscordantReads.pl` | Optionally summarize insert-size (TLEN) distribution, then extract/filter discordant read pairs directly from the target BAM and cluster them. |
-| **S5_Candidates** | `MergeEvidence.pl` | Generate evidence-specific candidate tables and integrate evidence using passed split-read clusters as candidate backbones. |
-| **S6_Report** | `AnnotateCandidates.pl` | Annotate candidate intervals with MANE RefSeq gene, transcript, and exon information. |
+| **S1_TargetBam** | `ExtractTargetBAM.pl` | Extract selected gene regions and flanking sequences from the original WGS BAM. |
+| **S2_Depth** | `RunGeneMeanDepth.pl`, `RunSampleCUSUMDepth.pl`, `CUSUMDepthDel.pl`, `PlotDepthRatio.py` | Calculate gene and window depth, identify low-depth intervals, detect CUSUM deletion-supporting regions, and generate a depth-ratio plot. |
+| **S3_SplitReads** | `ExtractSASplitReads.pl`, `IdentifyIntragenicDeletions.pl`, `RescueSoftClippedReads.pl`, `RescueSoftClippedReads.py`, `MergeSplitReadEvidence.pl`, `ClusterSplitReadEvidence.pl` | Extract and annotate SA split reads, rescue SoftClip evidence, merge read-level evidence, and cluster the combined records. |
+| **S4_DiscordantReads** | `ExtractValidTLEN.pl`, `PlotTLENDistribution.py`, `ExtractDiscordantPairs.pl`, `ClusterDiscordantReads.pl` | Optionally summarize insert-size distribution, then extract and cluster discordant read pairs. |
+| **S5_Candidates** | `MergeEvidence.pl` | Generate evidence-specific candidate tables and integrate evidence using passing split-read clusters as candidate backbones. |
+| **S6_Report** | `AnnotateCandidates.pl` | Annotate candidate intervals with MANE gene, transcript, region, and exon information. |
 
-TLEN quality-control plotting is optional and controlled by `RUN_TLEN_QC` in the configuration file. Discordant-pair extraction and clustering remain part of the workflow.
+For reads with both SA and nearby SoftClip evidence, SA evidence has priority during clustering to avoid counting the same read twice. TLEN QC is optional and controlled by `RUN_TLEN_QC`. Discordant-pair extraction and clustering remain part of the workflow regardless of this setting.
 
 ## Depth baseline
 
-`MEAN_DEPTH` is the shared fixed baseline for both window-level depth-ratio analysis and CUSUM analysis. Its default value is `30` (30X).
-
-The window-level depth ratio is calculated as:
+`MEAN_DEPTH` is the shared fixed baseline for window-level depth-ratio analysis and CUSUM analysis. Its default value is `30` (30X).
 
 ```text
 Depth_Ratio = Window_Mean_Depth / MEAN_DEPTH
 ```
 
-`Gene_Mean_Depth` is still reported in `gene_mean_depth.tsv` and `window_depth_ratio.tsv` as a descriptive QC metric, but it is not used as the normalization baseline or as a filter for evaluating windows. This avoids masking a broad deletion when the deletion itself lowers the mean depth across most of a gene.
+`Gene_Mean_Depth` is reported in `gene_mean_depth.tsv` and `window_depth_ratio.tsv` as a descriptive QC metric. It is not used as the normalization baseline or as a filter for evaluating windows. This avoids masking a broad deletion when the deletion itself lowers the mean depth across much of a gene.
 
-The same `MEAN_DEPTH` value is passed to CUSUM, so the two depth-based analyses use a consistent baseline. Set `MEAN_DEPTH` in `conf/exondel.conf` to match the expected sequencing depth of the samples when it differs from the default. The former `MIN_GENE_MEAN_DEPTH` and `CUSUM_BASELINE=auto` settings are no longer used.
+Set `MEAN_DEPTH` in the configuration file to match the expected sequencing depth of the samples. The same value is used by both depth-based analyses.
 
 ## Evidence integration
 
-Only split-read clusters that pass the configured support and breakpoint filters are used to define candidate events. Depth-only or discordant-only signals are not independently reported as merged candidates.
+Only split-read clusters with `Cluster_Status=Pass` are used to define merged candidate events. `LowSupport` clusters remain in `split_clusters.tsv` for review but are not promoted to candidates.
 
-Depth support is assigned when the union of overlapping CUSUM deletion intervals covers at least `EVIDENCE_OVERLAP_FRACTION` of the split-read candidate interval. Discordant support is assigned when at least one passing discordant cluster meets the same overlap requirement.
+- **Depth support:** the union of overlapping CUSUM deletion intervals must cover at least `EVIDENCE_OVERLAP_FRACTION` of the split-read candidate interval.
+- **Discordant support:** at least one discordant cluster must individually overlap the candidate interval by the configured fraction.
 
-The candidate evidence levels are:
+The evidence levels retain the established rules:
 
 | Evidence level | Rule |
 |---|---|
@@ -89,7 +107,7 @@ The candidate evidence levels are:
 | **Moderate** | Split + Depth, without qualifying Discordant support |
 | **Low** | Split without qualifying Depth support, regardless of Discordant support |
 
-These evidence levels describe sequencing support for a candidate event. They do not indicate pathogenicity or clinical classification.
+Evidence levels describe sequencing support only. They do not indicate pathogenicity or clinical classification.
 
 Candidate and annotation coordinates use **1-based, closed intervals**. Exon overlap is evaluated using `MIN_EXON_OVERLAP_FRACTION`.
 
@@ -108,7 +126,7 @@ Install the Python packages if needed:
 python3 -m pip install pandas numpy matplotlib
 ```
 
-Input BAM files should be coordinate-sorted and indexed. The BAM and selected annotation files must use the same reference genome build.
+Input BAM files must be coordinate-sorted and indexed. The BAM, reference FASTA, and selected MANE annotation files must use the same genome build. The configured reference FASTA must be uncompressed. If its `.fai` index is absent, the main script creates it with samtools.
 
 ## Quick start
 
@@ -121,35 +139,48 @@ cd WGSExonDel
 
 ### 2. Configure the workflow
 
-Copy the example configuration and edit the executable and gene-list paths:
+Copy the example configuration:
 
 ```bash
 cp conf/exondel.example.conf conf/exondel.conf
 ```
 
-At minimum, set the following entries in `conf/exondel.conf` to valid absolute paths:
+Set the executable, gene-list, and reference paths in `conf/exondel.conf`:
 
 ```text
 PYTHON=/absolute/path/to/python3
 SAMTOOLS=/absolute/path/to/samtools
 HCM_CORE_GENE_LIST=/absolute/path/to/WGSExonDel/db/Genes/HCMClassic8Genes.tsv
+REFERENCE_FASTA=/absolute/path/to/hg19.fa
 MEAN_DEPTH=30
 ```
 
-The gene list is a tab-delimited file with a `Gene` column. The first column contains gene symbols, an `Evidence` or `Classification` column can be used to provide gene-level classification information. See `db/Genes/HCMClassic8Genes.tsv` for an example.
+The current workflow also requires the following SoftClip rescue parameters. Add any missing entries to the configuration file and do not duplicate keys that are already present:
 
-Algorithm thresholds, the shared depth baseline (`MEAN_DEPTH`), thread settings, target-region flank size, and optional TLEN QC are also configured in this file.
+```text
+MIN_SOFTCLIP_LENGTH=20
+MIN_PRIMARY_ALIGNMENT_LENGTH=20
+MAX_SOFTCLIP_MISMATCHES=1
+ALLOW_SOFTCLIP_INSERTION=0
+ALLOW_SOFTCLIP_DELETION=0
+SOFTCLIP_SEARCH_FLANK=10000
+MIN_DEL_SIZE=1
+```
+
+The reference FASTA must match the selected genome build and must be uncompressed. Supported genome builds are `hg19` and `hg38`.
+
+The gene list is a tab-delimited file with a `Gene` column. See `db/Genes/HCMClassic8Genes.tsv` for an example. Algorithm thresholds, thread settings, target-region flank size, and optional TLEN QC are also configured in this file.
 
 ### 3. Prepare the BAM list
 
-Create a two-column, TAB-delimited file. Each row contains a sample ID and the absolute path to its coordinate-sorted BAM file. Do not add a header.
+Create a two-column, tab-delimited file with no header. Each row contains a sample ID and the absolute path to its coordinate-sorted BAM file:
 
 ```text
 Sample_01<TAB>/absolute/path/to/Sample_01.bam
 Sample_02<TAB>/absolute/path/to/Sample_02.bam
 ```
 
-Ensure that each BAM has an index, for example:
+Ensure that each BAM has an index. For example:
 
 ```bash
 samtools index /absolute/path/to/Sample_01.bam
@@ -157,17 +188,13 @@ samtools index /absolute/path/to/Sample_01.bam
 
 ### 4. Generate sample run scripts
 
-Select the reference genome build with `--GenomeBuild`. Supported values are `hg19` and `hg38`, the default is `hg19`.
+Select the reference genome build with `--GenomeBuild`. The default is `hg19`.
 
 ```bash
-perl WGSExonDel.pl \
-  --Config conf/exondel.conf \
-  --BamList bam.list \
-  --OutDir results \
-  --GenomeBuild hg38
+perl WGSExonDel.pl --Config conf/exondel.conf --BamList bam.list --OutDir results --GenomeBuild hg38
 ```
 
-The main script creates one shell script per sample:
+The main script validates the configuration and generates one executable shell script per sample. It does not run the complete analysis itself:
 
 ```text
 results/Sample_01/run_Sample_01.sh
@@ -176,13 +203,13 @@ results/Sample_02/run_Sample_02.sh
 
 ### 5. Run the analysis
 
-Run each generated script directly or submit it to an HPC scheduler:
+Run a generated script directly or submit it to an HPC scheduler:
 
 ```bash
 bash results/Sample_01/run_Sample_01.sh
 ```
 
-The main script records run parameters and software versions in `run_info.tsv`. Stage-specific logs are written to the sample's `logs/` directory.
+The workflow records parameters and software versions in `run_info.tsv`. Step-specific logs are written to the sample's `logs/` directory.
 
 ## Output structure
 
@@ -209,6 +236,9 @@ results/
     │   └── depth_ratio.pdf
     ├── S3_SplitReads/
     │   ├── split_reads.tsv
+    │   ├── softclip_alignments.tsv
+    │   ├── softclip_deletion_candidates.tsv
+    │   ├── split_evidence.tsv
     │   └── split_clusters.tsv
     ├── S4_DiscordantReads/
     │   ├── discordant_pairs.tsv
@@ -231,10 +261,14 @@ The TLEN files are generated only when `RUN_TLEN_QC=1`. Temporary TLEN data are 
 | File | Description |
 |---|---|
 | `S2_Depth/cusum_events.tsv` | CUSUM deletion-supporting intervals used for depth evidence integration. |
-| `S3_SplitReads/split_reads.tsv` | Extracted split-read records with inferred breakpoint and junction annotations. |
-| `S3_SplitReads/split_clusters.tsv` | Split-read clusters and their support status. |
+| `S3_SplitReads/split_reads.tsv` | SA split-read records with inferred breakpoint annotations. |
+| `S3_SplitReads/softclip_alignments.tsv` | Alignment results for rescued soft-clipped sequences. |
+| `S3_SplitReads/softclip_deletion_candidates.tsv` | Deletion candidates inferred from SoftClip rescue. |
+| `S3_SplitReads/split_evidence.tsv` | Combined read-level SA and SoftClip evidence. |
+| `S3_SplitReads/split_clusters.tsv` | Combined split-read clusters, support counts, and cluster status. |
 | `S4_DiscordantReads/discordant_pairs.tsv` | Filtered discordant read pairs. |
-| `S4_DiscordantReads/discordant_clusters.tsv` | Discordant read-pair clusters and their support status. |
+| `S4_DiscordantReads/discordant_clusters.tsv` | Clusters of discordant read pairs. |
+| `S5_Candidates/split_candidates.tsv` | Candidate intervals derived from passing split-read clusters. |
 | `S5_Candidates/merged_candidates.tsv` | Split-centered candidates with integrated depth and discordant evidence. |
 | `S6_Report/annotated_candidates.tsv` | Final candidate table annotated with MANE gene, transcript, region, and affected-exon information. |
 
@@ -242,23 +276,16 @@ The TLEN files are generated only when `RUN_TLEN_QC=1`. Temporary TLEN data are 
 
 ```text
 WGSExonDel/
-├── WGSExonDel.pl                  # Main workflow generator
-├── bin/                           # Core pipeline modules
-├── conf/                          # Example configuration
+├── WGSExonDel.pl              # Main workflow generator
+├── bin/                       # Core analysis modules
+├── conf/                      # Example configuration
 ├── db/
-│   ├── Annotation/                # hg19/hg38 MANE gene and exon coordinates
-│   ├── Genes/                     # Default and phenotype-associated gene lists
-│   └── MANE/                      # MANE source and RefSeq transcript table
-├── example/                       # Example BAM-list template
-├── scripts/
-│   ├── Benchmark/SVCaller/        # DELLY, LUMPY, and Manta comparison utilities
-│   ├── BuildReference/            # MANE coordinate-table preparation
-│   ├── DepthQC/                   # Optional depth-QC utilities
-│   ├── HPO/                       # HPO-associated gene-list extraction
-│   ├── Plotting/                  # Gene-structure plotting
-│   ├── Simulation/                # Simulated deletion data utilities
-│   └── Utilities/                 # Supporting scripts
-└── test/                          # Test configuration, input list, and example outputs
+│   ├── Annotation/            # hg19 and hg38 MANE gene and exon coordinates
+│   ├── Genes/                 # Default and phenotype-associated gene lists
+│   └── MANE/                  # MANE source data and RefSeq transcript table
+├── example/                   # BAM-list template
+├── scripts/                   # Benchmarking and supporting utilities
+└── test/                      # Test configuration, input list, and test runner
 ```
 
 Database sources and preparation instructions are described in the relevant subdirectory README files:
@@ -270,14 +297,12 @@ Database sources and preparation instructions are described in the relevant subd
 
 ## Limitations
 
-- The workflow analyzes only the genes supplied in the configured gene list, it is not a genome-wide SV caller.
-- Genes absent from the selected MANE gene annotation cannot be processed by the standard annotation workflow.
-- The final candidate set is split-read-centered. Deletions without qualifying split-read support may not be reported, even if depth or discordant signals are present.
+- The workflow analyzes only genes supplied in the configured gene list. It is not a genome-wide SV caller.
+- The merged candidate set requires passing split-read support. Deletions supported only by read depth or discordant read pairs may not be reported as merged candidates.
+- Genes absent from the selected MANE annotation cannot be processed by the standard annotation workflow.
 - Breakpoints in repetitive, low-complexity, or poorly mappable regions may not be reliably detected.
 - Performance can be affected by sequencing depth, mapping quality, GC bias, local mappability, and library insert-size distribution.
-- The included test outputs demonstrate workflow execution and file formats, they do not establish analytical sensitivity, specificity, precision, or clinical validity.
-- The checked-in `test/results` are historical snapshots from the previous depth-baseline implementation. Regenerate them with the current configuration before using them as expected outputs for the shared `MEAN_DEPTH` workflow.
-- Evidence level is not equivalent to pathogenicity. Candidates must be reviewed in the context of the phenotype, inheritance, family segregation, and orthogonal validation results.
+- Evidence level is not equivalent to pathogenicity. Candidates should be reviewed with phenotype, inheritance, family segregation, and orthogonal validation results.
 
 ## Citation and license
 
