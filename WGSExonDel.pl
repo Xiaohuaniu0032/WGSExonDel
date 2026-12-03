@@ -22,13 +22,16 @@ Configure(qw(no_ignore_case no_auto_abbrev));
 # Evidence workflow:
 #   Depth + CUSUM
 #   SA split reads
-#   SoftClip rescue (independent evidence; not merged into SA calls)
+#   SoftClip rescue
+#   Merge SA and SoftClip read-level evidence
+#   Cluster combined split-read evidence
 #   Discordant read pairs
 #
-# Candidate integration remains unchanged:
-#   PASS SA split-read clusters define candidate events.
+# Candidate integration:
+#   PASS split-read evidence clusters define candidate events.
 #   Depth and discordant evidence support/prioritize those events.
-#   SoftClip rescue results are retained separately for review.
+#   SA takes priority when the same read has nearby SA and SoftClip evidence
+#   to avoid double-counting.
 # ============================================================
 
 my %OPT = (
@@ -93,7 +96,7 @@ my @required_config_keys = qw(
     CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
     CUSUM_MIN_BINS CUSUM_MIN_LEN CUSUM_EDGE_RATIO
     CUSUM_RECOVER_RATIO CUSUM_RECOVER_BINS
-    SPLIT_READ_THREADS SA_SPLIT_CLUSTER_WINDOW SA_SPLIT_MIN_SUPPORT_READS
+    SPLIT_READ_THREADS
     MIN_SOFTCLIP_LENGTH MIN_PRIMARY_ALIGNMENT_LENGTH MAX_SOFTCLIP_MISMATCHES
     ALLOW_SOFTCLIP_INSERTION ALLOW_SOFTCLIP_DELETION
     SOFTCLIP_SEARCH_FLANK MIN_DEL_SIZE
@@ -187,10 +190,23 @@ validate_cusum_params(\%CUSUM);
 
 validate_positive_integer('SPLIT_READ_THREADS',
     get_conf_required(\%CONF, 'SPLIT_READ_THREADS'));
-validate_nonnegative_integer('SA_SPLIT_CLUSTER_WINDOW',
-    get_conf_required(\%CONF, 'SA_SPLIT_CLUSTER_WINDOW'));
-validate_positive_integer('SA_SPLIT_MIN_SUPPORT_READS',
-    get_conf_required(\%CONF, 'SA_SPLIT_MIN_SUPPORT_READS'));
+
+# ClusterSplitReadEvidence.pl accepts the new generic parameter names and
+# retains compatibility with the previous SA-specific names.
+my $split_cluster_window_key = exists $CONF{SPLIT_EVIDENCE_CLUSTER_WINDOW}
+    ? 'SPLIT_EVIDENCE_CLUSTER_WINDOW'
+    : 'SA_SPLIT_CLUSTER_WINDOW';
+my $split_min_support_key = exists $CONF{SPLIT_EVIDENCE_MIN_SUPPORT_READS}
+    ? 'SPLIT_EVIDENCE_MIN_SUPPORT_READS'
+    : 'SA_SPLIT_MIN_SUPPORT_READS';
+validate_nonnegative_integer(
+    $split_cluster_window_key,
+    get_conf_required(\%CONF, $split_cluster_window_key)
+);
+validate_positive_integer(
+    $split_min_support_key,
+    get_conf_required(\%CONF, $split_min_support_key)
+);
 
 my %SOFTCLIP = (
     min_softclip_length => get_conf_required(\%CONF, 'MIN_SOFTCLIP_LENGTH'),
@@ -264,7 +280,8 @@ my %SCRIPT = (
     split_identify      => "$Bin/bin/IdentifyIntragenicDeletions.pl",
     softclip_rescue     => "$Bin/bin/RescueSoftClippedReads.pl",
     softclip_rescue_py  => "$Bin/bin/RescueSoftClippedReads.py",
-    split_cluster       => "$Bin/bin/ClusterSASplitReads.pl",
+    split_merge         => "$Bin/bin/MergeSplitReadEvidence.pl",
+    split_cluster       => "$Bin/bin/ClusterSplitReadEvidence.pl",
     tlen_extract        => "$Bin/bin/ExtractValidTLEN.pl",
     tlen_plot           => "$Bin/bin/PlotTLENDistribution.py",
     discordant_extract  => "$Bin/bin/ExtractDiscordantPairs.pl",
@@ -276,7 +293,7 @@ my %SCRIPT = (
 my @required_scripts = qw(
     target_bam depth sample_cusum cusum_depth plot_depth
     split_extract split_identify softclip_rescue softclip_rescue_py
-    split_cluster discordant_extract discordant_cluster merge annotate
+    split_merge split_cluster discordant_extract discordant_cluster merge annotate
 );
 push @required_scripts, qw(tlen_extract tlen_plot) if $run_tlen_qc;
 for my $key (@required_scripts) {
@@ -474,8 +491,8 @@ sub write_sample_shell {
     write_cmd($SH, 'Step 05: annotate_sa_split_read_breakpoints', $cmd,
         "$dir_ref->{log}/05.annotate_split_read_breakpoints.log");
 
-    # SoftClip rescue is intentionally independent of the SA table and
-    # current evidence integration. It writes two separate TSV files.
+    # SoftClip rescue writes read alignments and deletion candidates. Its
+    # deletion candidates are merged with valid SA records before clustering.
     $cmd = command_line(
         $perl, $script_ref->{softclip_rescue},
         '--Config', $config,
@@ -489,13 +506,22 @@ sub write_sample_shell {
         "$dir_ref->{log}/05A.rescue_soft_clipped_reads.log");
 
     $cmd = command_line(
+        $perl, $script_ref->{split_merge},
+        '--SAInput', $out_ref->{split_reads},
+        '--SoftClipInput', $out_ref->{softclip_candidates},
+        '--Out', $out_ref->{split_evidence},
+    );
+    write_cmd($SH, 'Step 06: merge_sa_and_softclip_evidence', $cmd,
+        "$dir_ref->{log}/06.merge_split_read_evidence.log");
+
+    $cmd = command_line(
         $perl, $script_ref->{split_cluster},
         '--Config', $config,
-        '--Input', $out_ref->{split_reads},
+        '--Input', $out_ref->{split_evidence},
         '--ClustersOut', $out_ref->{split_clusters},
     );
-    write_cmd($SH, 'Step 06: cluster_valid_sa_split_read_deletions', $cmd,
-        "$dir_ref->{log}/06.cluster_split_reads.log");
+    write_cmd($SH, 'Step 07: cluster_combined_split_read_evidence', $cmd,
+        "$dir_ref->{log}/07.cluster_split_read_evidence.log");
 
     if ($run_tlen_qc) {
         $cmd = command_line(
@@ -504,8 +530,8 @@ sub write_sample_shell {
             '--Bam', $out_ref->{target_bam},
             '--Out', $out_ref->{valid_tlen_tmp},
         );
-        write_cmd($SH, 'Step 07: extract_valid_tlen', $cmd,
-            "$dir_ref->{log}/07.extract_tlen.log");
+        write_cmd($SH, 'Step 08: extract_valid_tlen', $cmd,
+            "$dir_ref->{log}/08.extract_tlen.log");
 
         $cmd = command_line(
             $python, $script_ref->{tlen_plot},
@@ -514,19 +540,19 @@ sub write_sample_shell {
             '--Summary', $out_ref->{tlen_summary},
             '--Sample', $sample,
         );
-        write_cmd($SH, 'Step 08: plot_tlen_distribution', $cmd,
-            "$dir_ref->{log}/08.tlen_plot.log");
+        write_cmd($SH, 'Step 09: plot_tlen_distribution', $cmd,
+            "$dir_ref->{log}/09.tlen_plot.log");
         print {$SH} 'rm -f ', shell_quote($out_ref->{valid_tlen_tmp}), "\n\n";
     }
     else {
         my @remove = @{$out_ref}{qw(valid_tlen_tmp tlen_summary tlen_plot_pdf)};
         print {$SH} 'rm -f ', join(' ', map { shell_quote($_) } @remove), "\n\n";
-        write_cmd($SH, 'Step 07: TLEN QC skipped',
+        write_cmd($SH, 'Step 08: TLEN QC skipped',
             command_line('echo', '[INFO] RUN_TLEN_QC=0; TLEN QC skipped'),
-            "$dir_ref->{log}/07.extract_tlen.log");
-        write_cmd($SH, 'Step 08: TLEN plot skipped',
+            "$dir_ref->{log}/08.extract_tlen.log");
+        write_cmd($SH, 'Step 09: TLEN plot skipped',
             command_line('echo', '[INFO] RUN_TLEN_QC=0; TLEN plot skipped'),
-            "$dir_ref->{log}/08.tlen_plot.log");
+            "$dir_ref->{log}/09.tlen_plot.log");
     }
 
     $cmd = command_line(
@@ -536,8 +562,8 @@ sub write_sample_shell {
         '--Sample', $sample,
         '--Out', $out_ref->{discordant_pairs},
     );
-    write_cmd($SH, 'Step 09: extract_discordant_pairs', $cmd,
-        "$dir_ref->{log}/09.extract_discordant_pairs.log");
+    write_cmd($SH, 'Step 10: extract_discordant_pairs', $cmd,
+        "$dir_ref->{log}/10.extract_discordant_pairs.log");
 
     $cmd = command_line(
         $perl, $script_ref->{discordant_cluster},
@@ -545,8 +571,8 @@ sub write_sample_shell {
         '--Input', $out_ref->{discordant_pairs},
         '--ClustersOut', $out_ref->{discordant_clusters},
     );
-    write_cmd($SH, 'Step 10: cluster_discordant_pairs', $cmd,
-        "$dir_ref->{log}/10.cluster_discordant_pairs.log");
+    write_cmd($SH, 'Step 11: cluster_discordant_pairs', $cmd,
+        "$dir_ref->{log}/11.cluster_discordant_pairs.log");
 
     $cmd = command_line(
         $perl, $script_ref->{merge},
@@ -560,8 +586,8 @@ sub write_sample_shell {
         '--MinOverlap', $evidence_overlap_fraction,
         '--Out', $out_ref->{merged},
     );
-    write_cmd($SH, 'Step 11: merge_depth_sa_split_discordant_evidence', $cmd,
-        "$dir_ref->{log}/11.merge_evidence.log");
+    write_cmd($SH, 'Step 12: merge_split_depth_discordant_evidence', $cmd,
+        "$dir_ref->{log}/12.merge_evidence.log");
 
     $cmd = command_line(
         $perl, $script_ref->{annotate},
@@ -571,8 +597,8 @@ sub write_sample_shell {
         '--Input', $out_ref->{merged},
         '--Out', $out_ref->{annotated},
     );
-    write_cmd($SH, 'Step 12: annotate_candidates', $cmd,
-        "$dir_ref->{log}/12.annotate_candidates.log");
+    write_cmd($SH, 'Step 13: annotate_candidates', $cmd,
+        "$dir_ref->{log}/13.annotate_candidates.log");
 
     my @final_messages = (
         "[INFO] Genome build: $genome_build",
@@ -584,7 +610,8 @@ sub write_sample_shell {
         "[INFO] CUSUM events: $out_ref->{cusum_events}",
         "[INFO] Depth-ratio plot: $out_ref->{depth_plot_pdf}",
         "[INFO] SA split-read table: $out_ref->{split_reads}",
-        "[INFO] SA split-read clusters: $out_ref->{split_clusters}",
+        "[INFO] Combined split-read evidence: $out_ref->{split_evidence}",
+        "[INFO] Split-read evidence clusters: $out_ref->{split_clusters}",
         "[INFO] SoftClip alignments: $out_ref->{softclip_alignments}",
         "[INFO] SoftClip DEL candidates: $out_ref->{softclip_candidates}",
         "[INFO] Filtered discordant pairs: $out_ref->{discordant_pairs}",
@@ -638,16 +665,17 @@ HEADER
 #   03. Plot depth ratio
 #   04. Extract SA split reads
 #   05. Annotate SA split-read breakpoints
-#   05A. Rescue soft-clipped sequences (independent evidence)
-#   06. Cluster valid SA split-read deletions
-#   07-08. Optional TLEN QC
-#   09. Extract discordant read pairs
-#   10. Cluster discordant read pairs
-#   11. Integrate SA split, depth and discordant evidence
-#   12. Annotate candidate exons
+#   05A. Rescue soft-clipped sequences
+#   06. Merge SA and SoftClip read-level evidence
+#   07. Cluster combined split-read evidence
+#   08-09. Optional TLEN QC
+#   10. Extract discordant read pairs
+#   11. Cluster discordant read pairs
+#   12. Integrate split-read, depth and discordant evidence
+#   13. Annotate candidate exons
 #
-# SoftClip rescue outputs are retained separately and are not used
-# to alter the current SA-centered candidate set or Evidence_Level.
+# SA takes priority over nearby SoftClip evidence from the same read
+# to prevent double-counting during split-read clustering.
 ############################################################
 
 HEADER
@@ -698,6 +726,7 @@ sub build_sample_outputs {
         cusum_events           => "$dir->{depth}/cusum_events.tsv",
         depth_plot_pdf         => "$dir->{depth}/depth_ratio.pdf",
         split_reads            => "$dir->{split}/split_reads.tsv",
+        split_evidence         => "$dir->{split}/split_evidence.tsv",
         split_clusters         => "$dir->{split}/split_clusters.tsv",
         softclip_alignments    => "$dir->{split}/softclip_alignments.tsv",
         softclip_candidates    => "$dir->{split}/softclip_deletion_candidates.tsv",
@@ -799,8 +828,9 @@ sub read_config {
         DEL_DEPTH_RATIO_CUTOFF MIN_CONSECUTIVE_DEL_WINDOWS
         CUSUM_BIN_SIZE CUSUM_K CUSUM_H CUSUM_DEL_RATIO
         CUSUM_MIN_BINS CUSUM_MIN_LEN CUSUM_EDGE_RATIO CUSUM_RECOVER_RATIO
-        CUSUM_RECOVER_BINS SPLIT_READ_THREADS SA_SPLIT_CLUSTER_WINDOW
-        SA_SPLIT_MIN_SUPPORT_READS
+        CUSUM_RECOVER_BINS SPLIT_READ_THREADS
+        SPLIT_EVIDENCE_CLUSTER_WINDOW SPLIT_EVIDENCE_MIN_SUPPORT_READS
+        SA_SPLIT_CLUSTER_WINDOW SA_SPLIT_MIN_SUPPORT_READS
         MIN_SOFTCLIP_LENGTH MIN_PRIMARY_ALIGNMENT_LENGTH MAX_SOFTCLIP_MISMATCHES
         ALLOW_SOFTCLIP_INSERTION ALLOW_SOFTCLIP_DELETION
         SOFTCLIP_SEARCH_FLANK MIN_DEL_SIZE
@@ -1100,9 +1130,9 @@ sub print_summary {
     print "CUSUM_RECOVER_BINS          : $c->{recover_bins}\n";
 
     print "\nEvidence integration\n------------------------------------------------------------\n";
-    print "Candidate backbone          : PASS SA split-read clusters\n";
+    print "Candidate backbone          : PASS combined SA/SoftClip split-read clusters\n";
     print "Supporting evidence         : CUSUM depth + discordant read pairs\n";
-    print "Independent evidence        : SoftClip rescue (not merged)\n";
+    print "Read-level priority         : SA over nearby SoftClip evidence\n";
     print "EVIDENCE_OVERLAP_FRACTION   : $args{evidence_overlap_fraction}\n";
     print "============================================================\n\n";
 }
@@ -1143,23 +1173,25 @@ Workflow:
   Step 03. Generate depth-ratio plot
   Step 04. Extract raw SA split reads
   Step 05. Annotate SA split-read breakpoints
-  Step 05A. Rescue soft-clipped sequences (independent evidence)
-  Step 06. Cluster valid SA split-read deletion records
-  Step 07. Extract TLEN values (optional)
-  Step 08. Plot TLEN distribution (optional)
-  Step 09. Extract and filter discordant read pairs
-  Step 10. Cluster discordant read pairs
-  Step 11. Integrate Depth, SA Split, and Discordant evidence
-  Step 12. Annotate candidates
+  Step 05A. Rescue soft-clipped sequences
+  Step 06. Merge SA and SoftClip read-level evidence
+  Step 07. Cluster combined split-read evidence
+  Step 08. Extract TLEN values (optional)
+  Step 09. Plot TLEN distribution (optional)
+  Step 10. Extract discordant read pairs
+  Step 11. Cluster discordant read pairs
+  Step 12. Integrate split-read, depth, and discordant evidence
+  Step 13. Annotate candidates
 
 Notes:
   1. The configured gene list defines the target genes to analyze.
   2. The original WGS BAM is used only to generate SAMPLE.target.bam.
   3. All downstream analyses use SAMPLE.target.bam.
-  4. SoftClip rescue outputs are kept separate and do not affect the
-     current SA-centered candidate set or Evidence_Level.
-  5. SA split-read clusters define candidate events; depth and discordant
-     evidence are used for supporting validation.
+  4. Valid SA and SoftClip deletion records are merged before clustering.
+     Nearby SoftClip evidence from a read with SA support is not counted
+     again; SA has priority.
+  5. PASS combined split-read clusters define candidate events; depth and
+     discordant evidence provide supporting validation.
   6. Genome-specific MANE annotations are selected from db/Annotation/<GenomeBuild>/.
   7. REFERENCE_FASTA must be an absolute, non-empty, uncompressed FASTA.
      A .fai index is created with samtools faidx when absent.
