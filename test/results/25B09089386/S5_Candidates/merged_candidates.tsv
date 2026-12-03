@@ -1,2 +1,5 @@
 SampleID	Candidate_ID	Split_Cluster_ID	Chrom	Start	End	Size_bp	Split_Reads	Depth_Support	Depth_Covered_Bases	Depth_Coverage_Fraction	Depth_Candidate_Count	Discordant_Support	Discordant_Pairs	Discordant_Overlap_Fraction	Discordant_Cluster_Count	Median_Insert_Size	Evidence_Types	Evidence_Level
-25B09089386	CANDIDATE_000001	SR_CLUSTER_000003	chr18	34232240	34241309	9070	16	Yes	9024	0.9949	2	Yes	21	1.0000	1	9383.00	Split,Depth,Discordant	High
+25B09089386	CANDIDATE_000001	SR_CLUSTER_000017	chr18	34079037	34079061	25	3	Yes	25	1.0000	1	No	0	0.0000	0	NA	Split,Depth	Moderate
+25B09089386	CANDIDATE_000002	SR_CLUSTER_000018	chr18	34079060	34079084	25	4	Yes	25	1.0000	1	No	0	0.0000	0	NA	Split,Depth	Moderate
+25B09089386	CANDIDATE_000003	SR_CLUSTER_000025	chr18	34225140	34258237	33098	3	No	10330	0.3121	7	No	0	0.2760	0	NA	Split	Low
+25B09089386	CANDIDATE_000004	SR_CLUSTER_000026	chr18	34232240	34241309	9070	16	Yes	9024	0.9949	2	Yes	21	1.0000	1	9383.00	Split,Depth,Discordant	High
