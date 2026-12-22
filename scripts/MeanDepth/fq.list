@@ -1,0 +1,5 @@
+Sample01	/data/run1/test_1.fq.gz
+Sample01	/data/run1/test_2.fq.gz
+Sample01	/data/run2/test_1.fq.gz
+Sample01	/data/run2/test_2.fq.gz
+Sample02	/data/run3/test.fq.gz
